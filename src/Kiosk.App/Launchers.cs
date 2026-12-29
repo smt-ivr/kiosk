@@ -60,7 +60,7 @@ public sealed class WindowsLauncher : IAppLauncher
     {
         private bool _closed;
 
-        public bool HasExited => _closed || ProcessIds().Count == 0;
+        public bool HasExited => _closed || Ids().Count == 0;
 
         public void Kill()
         {
@@ -73,7 +73,7 @@ public sealed class WindowsLauncher : IAppLauncher
         public void Activate()
         {
             if (_closed) return;
-            foreach (var id in ProcessIds())
+            foreach (var id in Ids())
             {
                 try
                 {
@@ -87,7 +87,9 @@ public sealed class WindowsLauncher : IAppLauncher
             }
         }
 
-        private List<int> ProcessIds()
+        public IReadOnlyList<int> ProcessIds => Ids();
+
+        private List<int> Ids()
         {
             const int max = 1024;
             var size = 8 + max * nint.Size;

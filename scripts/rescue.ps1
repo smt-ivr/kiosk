@@ -22,7 +22,8 @@ if (-not $Action) {
     $Action = switch (Read-Host 'Choose 1, 2 or 3') { '1' { 'Desktop' } '2' { 'Password' } '3' { 'Remove' } default { throw 'Nothing was changed.' } }
 }
 if ($Action -eq 'Remove' -and -not $Force) {
-    Write-Host 'This deletes the kiosk, all customers, balances, coupons and reports,`nand Windows users that the kiosk created, with every file in them. It cannot be undone.'
+    Write-Host 'This deletes the kiosk, all customers, balances, coupons and reports,' -NoNewline
+    Write-Host ' and Windows users that the kiosk created, with every file in them. It cannot be undone.'
     if ((Read-Host 'Type DELETE to continue') -cne 'DELETE') { throw 'Nothing was changed.' }
 }
 
@@ -36,12 +37,26 @@ if ($Action -eq 'Remove' -and -not $FromUninstaller -and (Test-Path -LiteralPath
     return
 }
 
-# Only the copy next to this script is closed.
-$running = @(if ($Action -ne 'Desktop') { Get-Process Kiosk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } })
-$desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
-$empty = @($running | ForEach-Object { $_.SessionId } | Where-Object { $desktops -notcontains $_ } | Select-Object -Unique)
-$running | Stop-Process -Force
-Start-Sleep 1
+# Only the copy next to this script is closed. A locked user is signed out with it, because otherwise only an empty screen
+# or a free desktop is left. Session 0 is Windows itself, where the background service runs.
+$service = 'Kiosk Service'
+$here = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$leave = @()
+if ($Action -ne 'Desktop') {
+    Get-ScheduledTask -TaskName $service -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null
+    $running = @(Get-CimInstance Win32_Process -Filter "Name='Kiosk.exe'" | Where-Object { $_.ExecutablePath -eq $exe })
+    $desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
+    $leave = @($running | Where-Object { $_.SessionId -ne 0 -and ($_.CommandLine -match '--client' -or $desktops -notcontains $_.SessionId) } |
+        ForEach-Object { [int]$_.SessionId } | Select-Object -Unique)
+    $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $others = @($leave | Where-Object { $_ -ne $here })
+    if ($others) {
+        $wts = Add-Type -Name Wts -Namespace KioskRescue -PassThru -MemberDefinition '[DllImport("wtsapi32")] public static extern bool WTSLogoffSession(System.IntPtr server, int id, bool wait);'
+        foreach ($id in $others) { [void]$wts::WTSLogoffSession([IntPtr]::Zero, $id, $true) }
+        Start-Sleep 3 # Windows closes the user's settings file a moment later
+    }
+    Start-Sleep 1
+}
 
 $profiles = Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath) }
 
@@ -68,6 +83,13 @@ function Restore-Desktop($userProfile) {
         foreach ($name in 'NoWinKeys', 'NoRun') {
             Remove-ItemProperty -Path "$root\CurrentVersion\Policies\Explorer" -Name $name -ErrorAction SilentlyContinue
         }
+        # And the site lists of web-policy.ps1.
+        foreach ($browser in 'Google\Chrome', 'Microsoft\Edge') {
+            foreach ($name in 'URLBlocklist', 'URLAllowlist') {
+                $list = "Registry::HKEY_USERS\$sid\Software\Policies\$browser\$name"
+                if (Test-Path $list) { Remove-Item $list -Recurse }
+            }
+        }
         Remove-ItemProperty -Path $winlogon -Name Shell
         Write-Host "Regular desktop restored: $($userProfile.LocalPath)"
     }
@@ -80,79 +102,90 @@ function Restore-Desktop($userProfile) {
     }
 }
 
-# A kiosk user has no desktop behind the kiosk, so after closing it only an empty screen is left.
-# Those users are signed out, after a delay that lets this script and the uninstaller finish.
-function Exit-EmptySessions {
-    foreach ($id in $empty) {
-        $code = "Start-Sleep 10; (Add-Type -Name W -Namespace K -PassThru -MemberDefinition '[DllImport(""wtsapi32"")] public static extern bool WTSLogoffSession(IntPtr s, int id, bool wait);')::WTSLogoffSession([IntPtr]::Zero, $id, `$false)"
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
-        Start-Process powershell.exe "-NoProfile -EncodedCommand $encoded" -WindowStyle Hidden -WorkingDirectory $env:SystemRoot
-    }
+# When this runs inside the locked user itself, that user is signed out after a delay that lets this script and the uninstaller finish.
+function Exit-ThisSession {
+    if ($leave -notcontains $here) { return }
+    $code = "Start-Sleep 10; (Add-Type -Name W -Namespace K -PassThru -MemberDefinition '[DllImport(""wtsapi32"")] public static extern bool WTSLogoffSession(IntPtr s, int id, bool wait);')::WTSLogoffSession([IntPtr]::Zero, $here, `$false)"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+    Start-Process powershell.exe "-NoProfile -EncodedCommand $encoded" -WindowStyle Hidden -WorkingDirectory $env:SystemRoot
 }
 
+# The service stops watching first, so that it does not sign out a user who has the regular desktop again.
+function Remove-Watch { if (Test-Path 'HKLM:\SOFTWARE\Kiosk\Users') { Remove-Item 'HKLM:\SOFTWARE\Kiosk\Users' -Recurse } }
+
 $problems = 0
-switch ($Action) {
-    'Desktop' {
-        $profiles | ForEach-Object { Restore-Desktop $_ }
-        if ($problems) { throw 'Some users could not be checked. See the warnings above.' }
-        Write-Host 'Done. If the kiosk user is signed in, sign out and in again.'
-    }
-    'Password' {
-        $databases = @(@($profiles | ForEach-Object { Join-Path $_.LocalPath 'AppData\Local\Kiosk\kiosk.db' }) + (Join-Path $env:ProgramData 'Kiosk\kiosk.db') | Where-Object { Test-Path -LiteralPath $_ })
-        if (-not $databases) { throw 'No kiosk data was found.' }
-        if (-not $NewPassword) {
-            $secure = Read-Host 'New manager password (at least 6 characters)' -AsSecureString
-            $NewPassword = (New-Object System.Net.NetworkCredential('', $secure)).Password
+try {
+    switch ($Action) {
+        'Desktop' {
+            Remove-Watch
+            $profiles | ForEach-Object { Restore-Desktop $_ }
+            if ($problems) { throw 'Some users could not be checked. See the warnings above.' }
+            Write-Host 'Done. If the kiosk user is signed in, sign out and in again.'
         }
-        foreach ($db in $databases) {
-            $start = New-Object System.Diagnostics.ProcessStartInfo $exe, "--set-password `"$db`""
-            $start.UseShellExecute = $false
-            $start.RedirectStandardInput = $true
-            $p = [System.Diagnostics.Process]::Start($start)
-            $p.StandardInput.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($NewPassword)))
-            $p.StandardInput.Close()
-            $p.WaitForExit()
-            if ($p.ExitCode -eq 4) { throw 'The password is too short.' }
-            if ($p.ExitCode -ne 0) { throw "Could not change the password in $db" }
-            Write-Host "Password changed: $db"
+        'Password' {
+            $databases = @(@($profiles | ForEach-Object { Join-Path $_.LocalPath 'AppData\Local\Kiosk\kiosk.db' }) + (Join-Path $env:ProgramData 'Kiosk\kiosk.db') | Where-Object { Test-Path -LiteralPath $_ })
+            if (-not $databases) { throw 'No kiosk data was found.' }
+            if (-not $NewPassword) {
+                $secure = Read-Host 'New manager password (at least 6 characters)' -AsSecureString
+                $NewPassword = (New-Object System.Net.NetworkCredential('', $secure)).Password
+            }
+            foreach ($db in $databases) {
+                $start = New-Object System.Diagnostics.ProcessStartInfo $exe, "--set-password `"$db`""
+                $start.UseShellExecute = $false
+                $start.RedirectStandardInput = $true
+                $p = [System.Diagnostics.Process]::Start($start)
+                $p.StandardInput.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($NewPassword)))
+                $p.StandardInput.Close()
+                $p.WaitForExit()
+                if ($p.ExitCode -eq 4) { throw 'The password is too short.' }
+                if ($p.ExitCode -ne 0) { throw "Could not change the password in $db" }
+                Write-Host "Password changed: $db"
+            }
         }
-    }
-    'Remove' {
-        # Desktops first: if one fails, the program stays so that nobody is left without either.
-        $profiles | ForEach-Object { Restore-Desktop $_ }
-        if ($problems) { throw 'Nothing was deleted, because some users could not be checked. Restart the computer and try again.' }
-        foreach ($p in $profiles) {
-            foreach ($folder in 'AppData\Local\Kiosk', 'AppData\Local\Temp\.net\Kiosk') {
-                $path = Join-Path $p.LocalPath $folder
-                if (-not (Test-Path -LiteralPath $path)) { continue }
-                cmd.exe /c rd /s /q "`"$path`"" # rd does not follow links out of the folder
+        'Remove' {
+            # Desktops first: if one fails, the program stays so that nobody is left without either.
+            $profiles | ForEach-Object { Restore-Desktop $_ }
+            if ($problems) { throw 'Nothing was deleted, because some users could not be checked. Restart the computer and try again.' }
+            Remove-Watch
+            Get-ScheduledTask -TaskName $service -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
+            foreach ($p in $profiles) {
+                foreach ($folder in 'AppData\Local\Kiosk', 'AppData\Local\Temp\.net\Kiosk') {
+                    $path = Join-Path $p.LocalPath $folder
+                    if (-not (Test-Path -LiteralPath $path)) { continue }
+                    cmd.exe /c rd /s /q "`"$path`"" # rd does not follow links out of the folder
+                    if (Test-Path -LiteralPath $path) { Write-Warning "Could not delete $path"; $problems++ }
+                }
+            }
+            if (Test-Path 'HKLM:\SOFTWARE\Kiosk') {
+                $path = Join-Path $env:ProgramData 'Kiosk'
+                cmd.exe /c rd /s /q "`"$path`""
                 if (Test-Path -LiteralPath $path) { Write-Warning "Could not delete $path"; $problems++ }
+                else { Remove-Item 'HKLM:\SOFTWARE\Kiosk' -Recurse }
             }
-        }
-        if (Test-Path 'HKLM:\SOFTWARE\Kiosk') {
-            $path = Join-Path $env:ProgramData 'Kiosk'
-            cmd.exe /c rd /s /q "`"$path`""
-            if (Test-Path -LiteralPath $path) { Write-Warning "Could not delete $path"; $problems++ }
-            else { Remove-Item 'HKLM:\SOFTWARE\Kiosk' -Recurse }
-        }
-        foreach ($u in Get-LocalUser | Where-Object { $_.Description -eq 'Created by the Kiosk program' }) {
-            $sid = $u.SID.Value
-            if (Test-Path "Registry::HKEY_USERS\$sid") {
-                Write-Warning "The Windows user $($u.Name) is signed in, so it was kept. You can delete it in Windows settings."
-                continue
+            foreach ($u in Get-LocalUser | Where-Object { $_.Description -eq 'Created by the Kiosk program' }) {
+                $sid = $u.SID.Value
+                if (Test-Path "Registry::HKEY_USERS\$sid") {
+                    Write-Warning "The Windows user $($u.Name) is signed in, so it was kept. You can delete it in Windows settings."
+                    continue
+                }
+                Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance
+                Remove-LocalUser -SID $u.SID
             }
-            Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance
-            Remove-LocalUser -SID $u.SID
+            # Named files only, in case the folder also holds something of yours.
+            foreach ($name in 'Kiosk.exe', 'setup-kiosk.cmd', 'setup-kiosk.ps1', 'rescue.cmd', 'rescue.ps1', 'web-policy.ps1',
+                'av_libglesv2.dll', 'e_sqlite3.dll', 'libHarfBuzzSharp.dll', 'libSkiaSharp.dll') {
+                $path = Join-Path $PSScriptRoot $name
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+            }
+            Set-Location $env:SystemRoot
+            if (-not (Get-ChildItem -LiteralPath $PSScriptRoot -Force)) { Remove-Item -LiteralPath $PSScriptRoot }
+            if ($problems) { throw 'Some files are left. See the warnings above.' }
+            Write-Host 'Done. The kiosk was removed.'
         }
-        # Named files only, in case the folder also holds something of yours.
-        foreach ($name in 'Kiosk.exe', 'setup-kiosk.cmd', 'setup-kiosk.ps1', 'rescue.cmd', 'rescue.ps1') {
-            $path = Join-Path $PSScriptRoot $name
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
-        }
-        Set-Location $env:SystemRoot
-        if (-not (Get-ChildItem -LiteralPath $PSScriptRoot -Force)) { Remove-Item -LiteralPath $PSScriptRoot }
-        if ($problems) { throw 'Some files are left. See the warnings above.' }
-        Write-Host 'Done. The kiosk was removed.'
     }
 }
-Exit-EmptySessions
+finally {
+    # Still there unless everything was removed.
+    if ($Action -ne 'Desktop') { Get-ScheduledTask -TaskName $service -ErrorAction SilentlyContinue | Enable-ScheduledTask | Start-ScheduledTask }
+}
+Exit-ThisSession

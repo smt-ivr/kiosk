@@ -1,15 +1,18 @@
-# Used by the installer: closes running copies so that the program file can be replaced.
+# Used by the installer: closes running copies so that the program files can be replaced. The installer enables the service again at its end.
 param([Parameter(Mandatory)][string]$Exe)
-$running = @(Get-Process Kiosk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
+Get-ScheduledTask -TaskName 'Kiosk Service' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null
+$running = @(Get-CimInstance Win32_Process -Filter "Name='Kiosk.exe'" | Where-Object { $_.ExecutablePath -eq $Exe })
 if (-not $running) { exit 0 }
 $desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
 $here = [Diagnostics.Process]::GetCurrentProcess().SessionId
-$running | Stop-Process -Force
-$running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
-# Kiosk users in other sessions have nothing on the screen now, so they are signed out. The installer reopens the kiosk in this session.
-$empty = @($running | ForEach-Object { $_.SessionId } | Where-Object { $_ -ne $here -and $desktops -notcontains $_ } | Select-Object -Unique)
-if ($empty) {
+$ids = @($running | ForEach-Object { [int]$_.ProcessId })
+Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue
+Wait-Process -Id $ids -Timeout 15 -ErrorAction SilentlyContinue
+# Without the kiosk, a locked user has either an empty screen or a free desktop, so those users are signed out. Session 0 is Windows itself.
+$leave = @($running | Where-Object { $_.SessionId -ne 0 -and $_.SessionId -ne $here -and ($_.CommandLine -match '--client' -or $desktops -notcontains $_.SessionId) } |
+    ForEach-Object { [int]$_.SessionId } | Select-Object -Unique)
+if ($leave) {
     $wts = Add-Type -Name Wts -Namespace Kiosk -PassThru -MemberDefinition '[DllImport("wtsapi32")] public static extern bool WTSLogoffSession(System.IntPtr server, int id, bool wait);'
-    foreach ($id in $empty) { [void]$wts::WTSLogoffSession([IntPtr]::Zero, $id, $false) }
+    foreach ($id in $leave) { [void]$wts::WTSLogoffSession([IntPtr]::Zero, $id, $false) }
 }
 exit 0

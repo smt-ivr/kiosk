@@ -84,3 +84,13 @@ begin
     Abort;
   end;
 end;
+
+// Also after a failed or cancelled update: the service must not stay disabled.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -Command "Get-ScheduledTask -TaskName ''Kiosk Service'' -ErrorAction SilentlyContinue | Enable-ScheduledTask | Start-ScheduledTask"',
+    ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code);
+end;

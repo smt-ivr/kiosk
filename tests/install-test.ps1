@@ -21,14 +21,25 @@ function Run($script) {
     if ($LASTEXITCODE -ne 0) { throw "$script failed" }
 }
 
+function Screens { @(Get-CimInstance Win32_Process -Filter "Name='Kiosk.exe'" | Where-Object { $_.CommandLine -notmatch '--service' }) }
+function Test-Service {
+    for ($i = 0; $i -lt 15; $i++) {
+        $probe = Start-Process "$dir\Kiosk.exe" '--probe' -PassThru -Wait
+        if ($probe.ExitCode -eq 0) { return $true }
+        Start-Sleep 1
+    }
+    $false
+}
+
 function Read-Settings {
     reg.exe load HKU\KioskCheck "$home1\NTUSER.DAT" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not load the test user settings' }
     $w = reg.exe query 'HKU\KioskCheck\Software\Microsoft\Windows NT\CurrentVersion\Winlogon' | Out-String
     $s = reg.exe query 'HKU\KioskCheck\Software\Microsoft\Windows\CurrentVersion\Policies' /s | Out-String
+    $b = reg.exe query 'HKU\KioskCheck\Software\Policies' /s | Out-String
     reg.exe unload HKU\KioskCheck | Out-Null
     $global:LASTEXITCODE = 0
-    "$w $s"
+    "$w $s $b"
 }
 
 Run setup-kiosk.ps1 -User kiosktest -Create
@@ -38,8 +49,9 @@ Check 'user created with a folder' (Test-Path "$home1\NTUSER.DAT")
 $shared = "$env:ProgramData\Kiosk"
 Check 'data shared' (Test-Path "$shared\kiosk.db")
 $acl = icacls "$shared\kiosk.db" | Out-String
-Check 'kiosk user and owner can write' ($acl -match 'kiosktest:.*\(M\)' -and $acl -match "$($env:USERNAME):.*\(M\)")
+Check 'only the owner can write, not the kiosk user' ($acl -notmatch 'kiosktest' -and $acl -match "$($env:USERNAME):.*\(M\)")
 Check 'other users cannot read' ($acl -notmatch 'BUILTIN\\Users|Everyone|Authenticated')
+Check 'service answers' (Test-Service)
 $app = Start-Process "$dir\Kiosk.exe" -PassThru
 Start-Sleep 8
 Check 'owner manages the shared data' (-not $app.HasExited -and (Test-Path "$shared\kiosk.db-shm"))
@@ -48,24 +60,33 @@ $p = Start-Process dist\Kiosk-Setup.exe '/SILENT /SUPPRESSMSGBOXES /NORESTART /R
 # Not -Wait: that would also wait for the reopened kiosk.
 if (-not $p.WaitForExit(120000)) { throw 'FAILED: the update did not finish' }
 Start-Sleep 8
-$again = @(Get-Process Kiosk -ErrorAction SilentlyContinue)
+$again = @(Screens)
 Check 'update replaces the running copy and reopens it' ($p.ExitCode -eq 0 -and $app.HasExited -and $again.Count -eq 1)
 Check 'data kept by the update' (Test-Path "$shared\kiosk.db")
-Stop-Process -Id $again[0].Id
+Check 'service answers after the update' (Test-Service)
+Stop-Process -Id $again[0].ProcessId
 Check 'user is standard' (-not (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID.Value -eq $sid }))
 $s = Read-Settings
-Check 'kiosk replaces the desktop' ($s -match 'Kiosk\.exe" --kiosk')
+Check 'kiosk replaces the desktop' ($s -match 'Kiosk\.exe" --kiosk --client')
 Check 'task manager disabled' ($s -match 'DisableTaskMgr')
 
+Run web-policy.ps1 -Sites 'gov.il,example.co.il'
+$s = Read-Settings
+Check 'only the chosen sites open' ($s -match 'URLAllowlist' -and $s -match 'example\.co\.il' -and $s -match 'URLBlocklist')
+Run setup-kiosk.ps1 -User kiosktest -Create -Mode Room
+$s = Read-Settings
+Check 'computer room keeps the desktop behind the kiosk' ($s -match 'explorer\.exe,".*Kiosk\.exe" --room --client' -and $s -notmatch 'NoWinKeys' -and $s -match 'DisableTaskMgr')
 Run rescue.ps1 -Action Desktop
+Check 'the user is no longer watched' (-not (Test-Path HKLM:\SOFTWARE\Kiosk\Users))
 $s = Read-Settings
 Check 'desktop restored' ($s -notmatch 'Kiosk\.exe')
-Check 'task manager restored' ($s -notmatch 'DisableTaskMgr')
+Check 'task manager and sites restored' ($s -notmatch 'DisableTaskMgr|URLBlocklist|URLAllowlist')
 
 # Data left by the earlier start check.
 $mine = "$env:LOCALAPPDATA\Kiosk"
 Check 'data exists' (Test-Path "$mine\kiosk.db")
 Run rescue.ps1 -Action Password -NewPassword 'newpass123'
+Check 'service answers after a new password' (Test-Service)
 $short = $false
 try { & "$dir\rescue.ps1" -Action Password -NewPassword 'abc' } catch { $short = $_.Exception.Message -match 'too short' }
 Check 'short password refused' $short
@@ -74,6 +95,7 @@ Run setup-kiosk.ps1 -User kiosktest -Create
 Run rescue.ps1 -Action Remove -Force
 Check 'created user deleted' (-not (Get-LocalUser kiosktest -ErrorAction SilentlyContinue))
 Check 'its folder deleted' (-not (Test-Path $home1))
+Check 'service removed' (-not (Get-ScheduledTask -TaskName 'Kiosk Service' -ErrorAction SilentlyContinue))
 Check 'other users kept' ([bool](Get-LocalUser mine))
 Check 'shared data deleted' (-not (Test-Path $shared) -and -not (Test-Path HKLM:\SOFTWARE\Kiosk))
 Check 'my data deleted' (-not (Test-Path $mine))

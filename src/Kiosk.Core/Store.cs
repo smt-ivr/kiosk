@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace Kiosk.Core;
@@ -30,6 +31,8 @@ public sealed class Store : IDisposable
         // Databases of versions before 0.4 have no customers.
         if (Query("SELECT COUNT(*) FROM pragma_table_info('ledger') WHERE name='customer'", r => r.GetInt64(0))[0] == 0)
             Exec("ALTER TABLE ledger ADD COLUMN customer INTEGER");
+        if (Query("SELECT COUNT(*) FROM pragma_table_info('apps') WHERE name='rules'", r => r.GetInt64(0))[0] == 0)
+            Exec("ALTER TABLE apps ADD COLUMN rules TEXT NOT NULL DEFAULT ''");
     }
 
     private SqliteCommand Cmd(string sql, params (string, object)[] args)
@@ -60,16 +63,8 @@ public sealed class Store : IDisposable
     private static string Now() => DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
     private static DateTime Date(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
 
-    private long _version = -1;
-
-    /// <summary>True when another program (the owner managing from another Windows user) changed the data since the last call.</summary>
-    public bool ChangedElsewhere()
-    {
-        var now = Query("PRAGMA data_version", r => r.GetInt64(0))[0];
-        var changed = _version != -1 && now != _version;
-        _version = now;
-        return changed;
-    }
+    /// <summary>Changes when another program changed the data.</summary>
+    public long DataVersion => Query("PRAGMA data_version", r => r.GetInt64(0))[0];
 
     // ---- settings ----
     public string? GetSetting(string key) =>
@@ -80,18 +75,19 @@ public sealed class Store : IDisposable
 
     // ---- apps ----
     public List<KioskApp> GetApps(bool onlyEnabled = false) =>
-        Query("SELECT id,name,path,arguments,pricing,price,enabled FROM apps" + (onlyEnabled ? " WHERE enabled=1" : "") + " ORDER BY id",
-            r => new KioskApp(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), (PricingMode)r.GetInt32(4), r.GetInt64(5), r.GetBoolean(6)));
+        Query("SELECT id,name,path,arguments,pricing,price,enabled,rules FROM apps" + (onlyEnabled ? " WHERE enabled=1" : "") + " ORDER BY id",
+            r => new KioskApp(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), (PricingMode)r.GetInt32(4), r.GetInt64(5), r.GetBoolean(6),
+                r.GetString(7) is { Length: > 0 } rules ? JsonSerializer.Deserialize<AppRules>(rules) : null));
 
     /// <summary>Inserts when Id is 0, otherwise updates.</summary>
     public void SaveApp(KioskApp a)
     {
         if (string.IsNullOrWhiteSpace(a.Name) || string.IsNullOrWhiteSpace(a.Path)) throw new ArgumentException("Name and path are required");
         if (a.PriceAgorot < 0 || (a.Pricing != PricingMode.Free && a.PriceAgorot == 0)) throw new ArgumentException("Price must be positive");
-        var args = new (string, object)[] { ("$i", a.Id), ("$n", a.Name), ("$p", a.Path), ("$a", a.Arguments), ("$m", (int)a.Pricing), ("$c", a.PriceAgorot), ("$e", a.Enabled) };
+        var args = new (string, object)[] { ("$i", a.Id), ("$n", a.Name), ("$p", a.Path), ("$a", a.Arguments), ("$m", (int)a.Pricing), ("$c", a.PriceAgorot), ("$e", a.Enabled), ("$r", a.Rules == null ? "" : JsonSerializer.Serialize(a.Rules)) };
         Exec(a.Id == 0
-            ? "INSERT INTO apps(name,path,arguments,pricing,price,enabled) VALUES($n,$p,$a,$m,$c,$e)"
-            : "UPDATE apps SET name=$n,path=$p,arguments=$a,pricing=$m,price=$c,enabled=$e WHERE id=$i", args);
+            ? "INSERT INTO apps(name,path,arguments,pricing,price,enabled,rules) VALUES($n,$p,$a,$m,$c,$e,$r)"
+            : "UPDATE apps SET name=$n,path=$p,arguments=$a,pricing=$m,price=$c,enabled=$e,rules=$r WHERE id=$i", args);
     }
 
     public void DeleteApp(long id) => Exec("DELETE FROM apps WHERE id=$i", ("$i", id));
@@ -162,6 +158,27 @@ public sealed class Store : IDisposable
         if (agorot <= 0) throw new ArgumentException("Amount must be positive");
         InTransaction(() => AddBalance(customer, agorot, "load", "", note));
     }
+
+    /// <summary>Takes back a mistaken load, down to zero at most. Returns what was taken.</summary>
+    public long Reduce(long customer, long agorot)
+    {
+        long taken = 0;
+        InTransaction(() =>
+        {
+            taken = Math.Min(agorot, GetCustomer(customer)?.BalanceAgorot ?? 0);
+            if (taken <= 0) return;
+            Exec("UPDATE customers SET balance=balance-$a WHERE id=$c", ("$a", taken), ("$c", customer));
+            Log("", "reduce", -taken, "", customer);
+        });
+        return taken;
+    }
+
+    public long CustomerCount => Query("SELECT COUNT(*) FROM customers", r => r.GetInt64(0))[0];
+
+    /// <summary>Net amount that the owner loaded since the given time.</summary>
+    public long LoadedSince(DateTime utc) =>
+        Query("SELECT COALESCE(SUM(amount),0) FROM ledger WHERE kind IN ('load','reduce') AND customer IS NOT NULL AND at>=$t",
+            r => r.GetInt64(0), ("$t", utc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)))[0];
 
     /// <summary>Moves the coupon's value to the account; null when the coupon is unknown, blocked or used.</summary>
     public long? Redeem(long customer, string code)

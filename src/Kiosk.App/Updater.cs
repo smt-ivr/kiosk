@@ -61,7 +61,7 @@ public static class Updater
         return file;
     }
 
-    /// <summary>The installer asks for a Windows administrator, closes the kiosk, replaces it and opens it again in the same mode.</summary>
-    public static void Install(string file, bool locked) =>
-        Process.Start(new ProcessStartInfo(file, "/SILENT /SUPPRESSMSGBOXES /NORESTART /REOPEN=" + (locked ? "kiosk" : "window")) { UseShellExecute = true });
+    /// <summary>The installer asks for a Windows administrator, closes the kiosk, replaces it and opens it again.</summary>
+    public static void Install(string file) =>
+        Process.Start(new ProcessStartInfo(file, "/SILENT /SUPPRESSMSGBOXES /NORESTART /REOPEN=window") { UseShellExecute = true });
 }

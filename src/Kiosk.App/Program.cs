@@ -2,12 +2,14 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Kiosk.Core;
 
 namespace Kiosk.App;
+
+/// <summary>Window: an ordinary window that locks nothing. Apps: locked menu of apps. Room: locked until a customer pays for the whole computer.</summary>
+public enum ScreenMode { Window, Apps, Room }
 
 public static class Program
 {
@@ -15,21 +17,30 @@ public static class Program
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kiosk");
 
     /// <summary>
-    /// Once a kiosk user exists, setup-kiosk.ps1 moves the data to a folder shared with the owner's account.
+    /// Once a kiosk user exists, setup-kiosk.ps1 moves the data to a protected folder.
     /// The registry value can be written only by a Windows administrator, so a customer cannot redirect it.
     /// </summary>
     public static string DatabaseDir { get; } =
         OperatingSystem.IsWindows() && Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Kiosk", "DataDir", null) is string shared
             ? shared : DataDir;
 
-    /// <summary>Only --kiosk locks the computer; opening the program normally never does.</summary>
-    public static bool Locked { get; private set; }
+    /// <summary>Only --kiosk and --room lock the computer; opening the program normally never does.</summary>
+    public static ScreenMode Mode { get; private set; }
+
+    /// <summary>A locked user's screen, which reaches the data only through the service.</summary>
+    public static bool Client { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
     {
-        Locked = OperatingSystem.IsWindows() && args.Contains("--kiosk");
         if (args is ["--set-password", var db]) return SetPassword(db);
+        if (OperatingSystem.IsWindows())
+        {
+            if (args is ["--service"]) { using var data = OpenStore(); return Service.Run(data); }
+            if (args is ["--probe"]) return Probe();
+            Mode = args.Contains("--room") ? ScreenMode.Room : args.Contains("--kiosk") ? ScreenMode.Apps : ScreenMode.Window;
+            Client = args.Contains("--client");
+        }
         Directory.CreateDirectory(DataDir);
         var mutex = new Mutex(false, "Local\\KioskApp");
         // After a restart by the program itself, the previous copy may need a moment to close.
@@ -45,6 +56,16 @@ public static class Program
             if (uptime.Elapsed > TimeSpan.FromSeconds(30)) Process.Start(Environment.ProcessPath!, args);
             return 2;
         }
+    }
+
+    public static Store OpenStore() => new(Path.Combine(DatabaseDir, "kiosk.db"));
+
+    /// <summary>Exit code 0 when the service answers; used by the installation checks.</summary>
+    private static int Probe()
+    {
+        if (!OperatingSystem.IsWindows()) return 1;
+        try { using var r = new RemoteBackend(Service.Connect); return r.Info().Options.Title != "" ? 0 : 1; }
+        catch (BackendUnavailableException) { return 1; }
     }
 
     /// <summary>
@@ -65,10 +86,10 @@ public static class Program
         catch (ArgumentException) { return 4; }
     }
 
-    /// <summary>When the kiosk replaces the desktop there is nothing behind it, so closing it signs out to the Windows sign-in screen.</summary>
-    public static void SignOutIfShell()
+    /// <summary>Leaving a locked user goes to the Windows sign-in screen; in the owner's own account it only closes the program.</summary>
+    public static void SignOutIfLockedUser()
     {
-        if (OperatingSystem.IsWindows() && Locked && GetShellWindow() == 0)
+        if (OperatingSystem.IsWindows() && Mode != ScreenMode.Window && (Client || GetShellWindow() == 0))
             Process.Start(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/l");
     }
 
@@ -82,20 +103,22 @@ public sealed class KioskApplication : Application
         Styles.Add(new FluentTheme());
         RequestedThemeVariant = ThemeVariant.Light;
         Ui.AddStyles(Styles);
+        Ui.SetAccent(Ui.Accents[0].Hex);
     }
 
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var store = new Store(Path.Combine(Program.DatabaseDir, "kiosk.db"));
-            IAppLauncher launcher = OperatingSystem.IsWindows() ? new WindowsLauncher() : new BasicLauncher();
-            var hook = Program.Locked && OperatingSystem.IsWindows() ? new KeyboardLock() : null;
+            var windows = OperatingSystem.IsWindows();
+            var store = Program.Client ? null : Program.OpenStore();
+            IBackend backend = store != null ? new LocalBackend(store, TimeProvider.System) : new RemoteBackend(windows ? Service.Connect : () => throw new IOException());
+            var input = windows ? new InputLock { System = Program.Mode != ScreenMode.Window } : null;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
-            var window = new MainWindow(store, launcher, TimeProvider.System, Program.Locked);
+            var window = new MainWindow(backend, store, windows ? new WindowsLauncher() : new BasicLauncher(), TimeProvider.System, Program.Mode, input);
             if (desktop.Args is ["--ready", var user]) window.ShowHome($"המשתמש {user} מוכן ונעול. מתנתקים מ-Windows ונכנסים אליו. את הניהול ממשיכים מכאן.");
             desktop.MainWindow = window;
-            desktop.Exit += (_, _) => { if (OperatingSystem.IsWindows()) hook?.Dispose(); store.Dispose(); };
+            desktop.Exit += (_, _) => { if (OperatingSystem.IsWindows()) input?.Dispose(); store?.Dispose(); };
         }
         base.OnFrameworkInitializationCompleted();
     }

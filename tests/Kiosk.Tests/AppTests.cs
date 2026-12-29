@@ -34,21 +34,19 @@ public sealed class AppTests
             using var store = new Store(file);
             var clock = new FakeClock();
             var launcher = new FakeLauncher();
-            var w = new MainWindow(store, launcher, clock, false);
+            var w = new MainWindow(new LocalBackend(store, clock), store, launcher, clock, ScreenMode.Window, null);
             w.Show();
             Shot(w, "1-first-run");
             var boxes = All<TextBox>(w);
             boxes[0].Text = boxes[1].Text = "secret1";
             Click(w, "שמירה והמשך");
-            store.SaveApp(new KioskApp(0, "עורך מסמכים", "x", "", PricingMode.PerMinute, 50));
+            store.SaveApp(new KioskApp(0, "עורך מסמכים", "x", "", PricingMode.PerMinute, 50, true, new AppRules { Print = true }));
             store.SaveApp(new KioskApp(0, "סריקה והדפסה", "x", "", PricingMode.PerLaunch, 300));
             store.SaveApp(new KioskApp(0, "מחשבון", "x", "", PricingMode.Free, 0));
-            w.ShowAdmin();
-            Shot(w, "2-admin-apps");
-            All<TabControl>(w)[0].SelectedIndex = 1; Shot(w, null);
-            All<TextBox>(w).First(t => t.Name == "Amount").Text = "1.00";
-            Click(w, "יצירה");
-            Shot(w, "3-admin-codes");
+            (KioskOptions.Load(store) with { Title = "מרכז המחשבים", Subtitle = "לעזרה פנו לדלפק" }).Save(store);
+            Click(w, "תוכנות"); Shot(w, "2-apps");
+            Click(w, "עריכה"); Shot(w, "2b-rules"); Click(w, "ביטול");
+            Click(w, "קופונים"); Box(w, "Amount").Text = "1.00"; Click(w, "יצירה"); Shot(w, "3-coupons");
             var code = Assert.Single(store.GetVouchers()).Code;
             Click(w, "חזרה לקיוסק");
 
@@ -61,11 +59,10 @@ public sealed class AppTests
             Shot(w, "4b-signup");
             Click(w, "פתיחת חשבון");
             Click(w, "אזור אישי");
-            Box(w, "Coupon").Text = code;
-            Click(w, "מימוש");
+            Box(w, "Coupon").Text = code; Click(w, "מימוש");
             Shot(w, "4c-personal");
             Assert.Equal(100, Assert.Single(store.SearchCustomers("0501")).BalanceAgorot);
-            Click(w, "חזרה לתוכנות"); Click(w, "יציאה");
+            Click(w, "חזרה"); Shot(w, "4d-signed-in"); Click(w, "יציאה");
             Box(w, "Login").Text = "050-1234567"; Box(w, "LoginPassword").Text = "0000"; Click(w, "כניסה");
             Assert.Contains(All<TextBlock>(w), t => t.Text!.Contains("אינם נכונים"));
             Box(w, "LoginPassword").Text = "1234"; Click(w, "כניסה");
@@ -77,17 +74,40 @@ public sealed class AppTests
             Assert.True(launcher.Killed);
             Assert.Contains(All<TextBlock>(w), t => t.Text!.Contains("היתרה הסתיימה"));
             clock.Advance(200); w.OnTick();
-            Assert.Contains(All<TextBox>(w), t => t.Name == "Login"); // logged out when idle
-            w.ShowAdmin(); Shot(w, null);
-            All<TabControl>(w)[0].SelectedIndex = 2; Shot(w, null);
-            Click(w, "פתיחה"); Box(w, "Load").Text = "20"; Click(w, "טעינה");
+            Assert.Contains(All<TextBox>(w), t => t.Name == "Login"); // signed out when idle
+
+            w.ShowAdmin();
+            Box(w, "QuickFind").Text = "0501"; Click(w, "₪20");
+            Assert.Equal(2000, store.SearchCustomers("")[0].BalanceAgorot);
+            Shot(w, "6-dashboard");
+            Click(w, "לקוחות"); Box(w, "ListAmount").Text = "5"; Click(w, "טעינה");
+            Assert.Equal(2500, store.SearchCustomers("")[0].BalanceAgorot);
+            Click(w, "פתיחה"); Box(w, "Load").Text = "5"; Click(w, "הפחתה");
             Assert.Equal(2000, store.SearchCustomers("")[0].BalanceAgorot);
             Shot(w, "6b-customer");
-            All<TabControl>(w)[0].SelectedIndex = 3;
-            Shot(w, "6-report");
-            w.Content = new AdminView(w, store, new AdminPassword(store), false, () => { }, () => { }, () => "", _ => Task.FromResult(""), () => Task.FromResult("")) { Tab = 4 };
+            Click(w, "דוח"); Shot(w, "6c-report");
+            w.Content = new AdminView(w, store, new AdminActions(() => { }, () => { })
+            {
+                Uninstall = () => "", CreateUser = (_, _) => Task.FromResult(""), Unlock = () => Task.FromResult(""), LockHere = _ => { }, ApplySites = _ => Task.FromResult(""), CanUpdate = true,
+            }, 5);
+            All<ComboBox>(w).First(x => x.Name == "Kind").SelectedIndex = 1;
+            Box(w, "RoomPrice").Text = "0.25";
             Shot(w, "7-settings");
+            Assert.Equal((true, 25L), (KioskOptions.Load(store).Room, KioskOptions.Load(store).RoomPriceAgorot));
             w.Close();
+
+            // The computer room, on a locked screen
+            var room = new MainWindow(new LocalBackend(store, clock), store, launcher, clock, ScreenMode.Room, null);
+            room.Show();
+            Shot(room, "8-room");
+            Box(room, "Login").Text = "0501234567"; Box(room, "LoginPassword").Text = "1234"; Click(room, "כניסה");
+            Shot(room, "8b-room-start");
+            Click(room, "התחלת שימוש");
+            Assert.False(room.IsVisible); Assert.Equal(1975, store.SearchCustomers("")[0].BalanceAgorot);
+            clock.Advance(61); room.OnTick(); Assert.Equal(1950, store.SearchCustomers("")[0].BalanceAgorot);
+            store.Reduce(store.SearchCustomers("")[0].Id, 100000);
+            clock.Advance(61); room.OnTick();
+            Assert.True(room.IsVisible); Assert.Contains(All<TextBox>(room), t => t.Name == "Login"); // locked again, next customer
         }, CancellationToken.None);
     }
 
@@ -101,7 +121,7 @@ public sealed class AppTests
     }
 
     private static void Click(Window w, string text) =>
-        All<Button>(w).First(b => b.Content as string == text || (b.Tag as KioskApp)?.Name == text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        All<Button>(w).First(b => b.Content as string == text || b.Tag as string == text || (b.Tag as KioskApp)?.Name == text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
     private static void Shot(Window w, string? name)
     {
@@ -130,13 +150,44 @@ public sealed class AppTests
 
 #pragma warning disable CA1416
     [Fact]
-    public void Escape_keys_are_blocked_and_typing_is_not()
+    public void Leaving_keys_are_blocked_and_typing_is_not()
     {
-        Assert.True(KeyboardLock.IsBlocked(0x5B, false, false));
-        Assert.True(KeyboardLock.IsBlocked(0x09, true, false));
-        Assert.True(KeyboardLock.IsBlocked(0x1B, false, true));
-        Assert.False(KeyboardLock.IsBlocked(0x09, false, false));
-        Assert.False(KeyboardLock.IsBlocked(0x1B, false, false));
+        Assert.True(InputLock.Leaves(0x5B, false, false)); Assert.True(InputLock.Leaves(0x09, true, false)); Assert.True(InputLock.Leaves(0x1B, false, true));
+        Assert.False(InputLock.Leaves(0x09, false, false)); Assert.False(InputLock.Leaves(0x1B, false, false));
+    }
+
+    [Fact]
+    public void App_rules_block_only_what_was_chosen()
+    {
+        var none = new AppRules();
+        foreach (var key in new[] { 'P', 'S', 'O', 'C', 'V' }) Assert.False(InputLock.Forbidden(key, true, false, none));
+        Assert.True(InputLock.Forbidden('P', true, false, none with { Print = true })); Assert.False(InputLock.Forbidden('P', false, false, none with { Print = true }));
+        Assert.True(InputLock.Forbidden('V', true, false, none with { Clipboard = true })); Assert.True(InputLock.Forbidden(0x2D, false, true, none with { Clipboard = true }));
+        Assert.False(InputLock.Forbidden('V', false, true, none with { Clipboard = true }));
+        Assert.True(InputLock.Forbidden('O', true, false, none with { FileDialogs = true })); Assert.True(InputLock.Forbidden(0x7B, false, false, none with { DevTools = true }));
+    }
+
+    [Theory]
+    [InlineData("gov.il", true)] [InlineData("a b.il", false)] [InlineData("https://gov.il", false)] [InlineData("x.il\" -Y", false)] [InlineData("gov", false)]
+    public void Site_names(string site, bool ok) => Assert.Equal(ok, AdminView.IsSite(site));
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public void Windows_app_may_not_start_other_programs()
+    {
+        var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        var app = new KioskApp(1, "x", cmd, "/k ping -n 60 127.0.0.1", PricingMode.Free, 0, true, new AppRules { OtherPrograms = true });
+        var running = new WindowsLauncher().Launch(app);
+        try
+        {
+            bool Ping() => running.ProcessIds.Any(id => { try { return Process.GetProcessById(id).ProcessName.Equals("ping", StringComparison.OrdinalIgnoreCase); } catch (ArgumentException) { return false; } });
+            Assert.True(SpinWait.SpinUntil(Ping, 15000));
+            Assert.True(SpinWait.SpinUntil(() => { AppGuard.Enforce(running, app); return !Ping(); }, 10000));
+            Assert.False(running.HasExited); // the app itself goes on
+        }
+        finally { running.Kill(); }
+        Assert.True(AppGuard.MayRun(@"C:\Apps\Word\helper.exe", @"C:\Apps\Word\word.exe", "")); Assert.False(AppGuard.MayRun(@"C:\Apps\Other\x.exe", @"C:\Apps\Word\word.exe", ""));
+        Assert.True(AppGuard.MayRun(@"C:\Apps\Other\x.exe", @"C:\Apps\Word\word.exe", "y.exe, X.exe"));
     }
 
     [WindowsFact]
@@ -161,6 +212,6 @@ public sealed class AppTests
         var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
         var app = new WindowsLauncher().Launch(new KioskApp(1, "x", cmd, "/c exit", PricingMode.Free, 0));
         Assert.True(SpinWait.SpinUntil(() => app.HasExited, 15000));
-        new KeyboardLock().Dispose();
+        using var input = new InputLock { Rules = new AppRules { RightClick = true } };
     }
 }

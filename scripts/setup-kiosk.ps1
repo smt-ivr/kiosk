@@ -1,7 +1,10 @@
 <#
-Turns a dedicated Windows user into a kiosk user: Kiosk.exe replaces the desktop for that user only.
+Turns a dedicated Windows user into a kiosk user.
+  -Mode Apps  Kiosk.exe replaces the desktop of that user: only the chosen apps can be opened
+  -Mode Room  the desktop is covered until a customer signs in and pays for the time
 Run as administrator from another account. A missing user is created, without a Windows password.
-The data moves to a folder shared by the kiosk user and -Owner, who goes on managing from their own account.
+The data moves to a folder of -Owner, who goes on managing from their own account. The kiosk user has no access to it:
+its screen talks to the task "Kiosk Service", which Windows runs in the background.
 
   .\setup-kiosk.ps1 -User kiosk
 To undo, run rescue.cmd.
@@ -12,6 +15,7 @@ param(
     [string]$Exe,
     [string]$CopyFrom = (Join-Path $env:LOCALAPPDATA 'Kiosk'),
     [ValidatePattern('^S-1-[0-9-]+$')][string]$Owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
+    [ValidateSet('Apps', 'Room')][string]$Mode = 'Apps',
     [switch]$Create
 )
 $ErrorActionPreference = 'Stop'
@@ -55,8 +59,10 @@ if (-not $inUse) {
     if (Test-Path -LiteralPath $shared) { Rename-Item -LiteralPath $shared -NewName ('Kiosk.old-' + [guid]::NewGuid().ToString('N')) }
     New-Item -ItemType Directory -Path $shared | Out-Null
 }
-# Administrators, Windows, the owner and the kiosk user. Other users have no access.
-icacls.exe $shared /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*${Owner}:(OI)(CI)M" "*${sid}:(OI)(CI)M" | Out-Null
+# Administrators, Windows and the owner. Customers' accounts have no access.
+icacls.exe $shared /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*${Owner}:(OI)(CI)M" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not set the permissions of the shared data.' }
+icacls.exe $shared /remove:g "*$sid" | Out-Null # versions before 0.5 gave the kiosk user access
 if ($LASTEXITCODE -ne 0) { throw 'Could not set the permissions of the shared data.' }
 if (-not $inUse) {
     Copy-Item -Path (Join-Path $source 'kiosk.db*') -Destination $shared
@@ -74,16 +80,34 @@ try {
         "$root\CurrentVersion\Policies\System"   = 'DisableTaskMgr', 'DisableLockWorkstation', 'DisableChangePassword', 'DisableRegistryTools'
         "$root\CurrentVersion\Policies\Explorer" = 'NoWinKeys', 'NoRun'
     }
+    $free = if ($Mode -eq 'Room') { 'NoWinKeys', 'NoRun' } else { @() } # with the whole computer, these are allowed
+    $shell = if ($Mode -eq 'Room') { "explorer.exe,`"$Exe`" --room --client" } else { "`"$Exe`" --kiosk --client" }
     if (-not (Test-Path $winlogon)) { New-Item -Path $winlogon -Force | Out-Null }
-    Set-ItemProperty -Path $winlogon -Name Shell -Value "`"$Exe`" --kiosk"
+    Set-ItemProperty -Path $winlogon -Name Shell -Value $shell
     foreach ($key in $policies.Keys) {
         if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-        foreach ($name in $policies[$key]) { Set-ItemProperty -Path $key -Name $name -Value 1 -Type DWord }
+        foreach ($name in $policies[$key]) {
+            if ($free -contains $name) { Remove-ItemProperty -Path $key -Name $name -ErrorAction SilentlyContinue }
+            else { Set-ItemProperty -Path $key -Name $name -Value 1 -Type DWord }
+        }
     }
-    Write-Host "Done. The next time $User signs in, only the kiosk opens."
 }
 finally {
     [gc]::Collect(); [gc]::WaitForPendingFinalizers()
     reg.exe unload $hive | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Warning "Settings are still loaded. Restart the computer before signing in as $User." }
 }
+
+# Starts with Windows, and again within a minute if it ever stops.
+$action = New-ScheduledTaskAction -Execute "`"$Exe`"" -Argument '--service'
+$triggers = (New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1))
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+$system = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName 'Kiosk Service' -Action $action -Trigger $triggers -Settings $settings -Principal $system -Force | Out-Null
+Start-ScheduledTask -TaskName 'Kiosk Service'
+
+# From now on the service signs this user out if the kiosk screen is closed by force.
+$users = 'HKLM:\SOFTWARE\Kiosk\Users'
+if (-not (Test-Path $users)) { New-Item -Path $users | Out-Null }
+Set-ItemProperty -Path $users -Name $sid -Value $User
+Write-Host "Done. The next time $User signs in, the kiosk opens."

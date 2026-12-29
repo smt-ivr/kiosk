@@ -25,14 +25,22 @@ public sealed class CoreTests : IDisposable
     private readonly Store _store;
     private readonly FakeClock _clock = new();
     private readonly FakeLauncher _launcher = new();
-    private static readonly KioskApp Timed = new(1, "Timed", "x", "", PricingMode.PerMinute, 50);
-    private static readonly KioskApp Fixed = new(2, "Fixed", "x", "", PricingMode.PerLaunch, 80);
-    private static readonly KioskApp Free = new(3, "Free", "x", "", PricingMode.Free, 0);
-
-    public CoreTests() => _store = new Store(_file);
+    public CoreTests()
+    {
+        _store = new Store(_file);
+        _store.SaveApp(new KioskApp(0, "Timed", "x", "", PricingMode.PerMinute, 50));
+        _store.SaveApp(new KioskApp(0, "Fixed", "x", "", PricingMode.PerLaunch, 80));
+        _store.SaveApp(new KioskApp(0, "Free", "x", "", PricingMode.Free, 0, true, new AppRules { MaxMinutes = 5, Print = true }));
+    }
+    private const long Timed = 1, Fixed = 2, Free = 3;
     public void Dispose() { _store.Dispose(); foreach (var s in new[] { "", "-wal", "-shm" }) File.Delete(_file + s); }
 
-    private Session NewSession(long balance) => new(_store, _launcher, _clock, NewCustomer(balance).Id);
+    private LocalBackend SignedIn(long balance)
+    {
+        var b = new LocalBackend(_store, _clock);
+        Assert.NotNull(b.SignIn(NewCustomer(balance).Phone!, "1234"));
+        return b;
+    }
 
     private Customer NewCustomer(long balance)
     {
@@ -43,59 +51,92 @@ public sealed class CoreTests : IDisposable
     private int _n;
 
     [Fact]
-    public void PerMinute_charges_in_advance_and_closes_when_money_ends()
+    public void PerMinute_charges_in_advance_and_ends_when_money_ends()
     {
-        var s = NewSession(120); bool? ended = null; s.AppEnded += b => ended = b;
-        s.Launch(Timed);
-        Assert.Equal(70, s.Balance);
-        Assert.Equal(TimeSpan.FromMinutes(2), s.TimeLeft);
-        _clock.Advance(59); s.Tick(); Assert.Equal(70, s.Balance);
-        _clock.Advance(1); s.Tick(); Assert.Equal(20, s.Balance);
-        _clock.Advance(60); s.Tick();
-        Assert.True(ended); Assert.True(_launcher.Killed); Assert.Null(s.Current); Assert.Equal(20, s.Balance);
+        var s = SignedIn(120);
+        s.Start(Timed);
+        Assert.Equal(70, s.Tick().Balance); Assert.Equal(120, s.Tick().SecondsLeft);
+        _clock.Advance(59); Assert.Equal(70, s.Tick().Balance);
+        _clock.Advance(1); Assert.Equal(20, s.Tick().Balance);
+        _clock.Advance(60); var end = s.Tick();
+        Assert.Equal(EndReason.Funds, end.Ended); Assert.False(end.Running); Assert.Equal(20, end.Balance);
     }
 
     [Fact]
     public void Long_gap_is_charged_as_one_minute()
     {
-        var s = NewSession(1000); s.Launch(Timed);
-        _clock.Advance(3600); s.Tick(); s.Tick(); _clock.Advance(1); s.Tick();
-        Assert.Equal(900, s.Balance);
+        var s = SignedIn(1000); s.Start(Timed);
+        _clock.Advance(3600); s.Tick(); s.Tick(); _clock.Advance(1);
+        Assert.Equal(900, s.Tick().Balance);
     }
 
     [Fact]
-    public void PerLaunch_charges_once()
+    public void PerLaunch_charges_once_and_a_failed_launch_is_returned()
     {
-        var s = NewSession(100); s.Launch(Fixed);
-        _clock.Advance(600); s.Tick();
-        Assert.Equal(20, s.Balance); Assert.Null(s.TimeLeft);
-        s.StopApp();
-        Assert.Throws<InsufficientFundsException>(() => s.Launch(Fixed));
-        Assert.Equal(20, s.Balance);
+        var s = SignedIn(100); s.Start(Fixed);
+        _clock.Advance(600); Assert.Equal(20, s.Tick().Balance); Assert.Null(s.Tick().SecondsLeft);
+        s.Stop(false);
+        Assert.Throws<InsufficientFundsException>(() => s.Start(Fixed));
+        var t = SignedIn(100); t.Start(Fixed); t.Stop(true); t.Stop(true);
+        Assert.Equal(100, t.Tick().Balance);
     }
 
     [Fact]
-    public void Failed_launch_is_refunded()
+    public void Free_app_needs_no_account_but_has_a_time_limit()
     {
-        var s = NewSession(100); _launcher.Fail = true;
-        Assert.Throws<FileNotFoundException>(() => s.Launch(Fixed));
-        Assert.Equal(100, s.Balance); Assert.Equal(0, _store.RevenueSince(DateTime.UtcNow.AddDays(-1)));
+        var s = new LocalBackend(_store, _clock);
+        Assert.Throws<InsufficientFundsException>(() => s.Start(Timed));
+        Assert.True(s.Start(Free).Rules!.Print);
+        _clock.Advance(299); Assert.True(s.Tick().Running);
+        _clock.Advance(1); Assert.Equal(EndReason.Limit, s.Tick().Ended);
     }
 
     [Fact]
-    public void Free_app_needs_no_account_and_paid_app_does()
+    public void Computer_room_needs_an_account_and_charges_by_the_minute()
     {
-        var s = new Session(_store, _launcher, _clock, null);
-        Assert.Throws<InsufficientFundsException>(() => s.Launch(Timed));
-        s.Launch(Free); _launcher.HasExited = true; s.Tick(); Assert.Null(s.Current);
+        (KioskOptions.Load(_store) with { Room = true, RoomPriceAgorot = 0 }).Save(_store);
+        Assert.Throws<InvalidOperationException>(() => new LocalBackend(_store, _clock).Start(0));
+        (KioskOptions.Load(_store) with { RoomPriceAgorot = 30 }).Save(_store);
+        var s = SignedIn(100); s.Start(0);
+        _clock.Advance(60); Assert.Equal(40, s.Tick().Balance);
     }
 
     [Fact]
     public void Blocked_customer_cannot_pay()
     {
-        var s = NewSession(100); _store.SetCustomerActive(s.CustomerId!.Value, false);
-        Assert.Equal(0, s.Balance);
-        Assert.Throws<InsufficientFundsException>(() => s.Launch(Fixed));
+        var s = SignedIn(100); _store.SetCustomerActive(s.Me()!.Id, false);
+        Assert.Null(s.Me()); Assert.Throws<InsufficientFundsException>(() => s.Start(Fixed));
+    }
+
+    [Fact]
+    public async Task Locked_screen_works_through_the_service()
+    {
+        var name = "kiosk-test-" + Guid.NewGuid().ToString("N");
+        using var listener = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut);
+        var requests = 0;
+        var server = Task.Run(() => { listener.WaitForConnection(); BackendServer.Serve(listener, new LocalBackend(_store, _clock), () => requests++); });
+        var remote = new RemoteBackend(() =>
+        {
+            var c = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut); c.Connect(3000); return c;
+        });
+        var customer = NewCustomer(100);
+        Assert.Equal("ברוכים הבאים", remote.Info().Options.Title); Assert.Equal(3, remote.Info().Apps.Count);
+        Assert.Null(remote.SignIn(customer.Phone!, "9999")); Assert.Null(remote.Me());
+        Assert.Equal(customer.Name, remote.SignIn(customer.Phone!, "1234")!.Name);
+        Assert.Equal(500, remote.Redeem(_store.CreateVoucher(500).Code)); Assert.Null(remote.Redeem("nope"));
+        Assert.Equal(80, remote.Start(Fixed).PriceAgorot); Assert.True(remote.Tick().Running); remote.Stop(false);
+        Assert.Equal(520, remote.Me()!.BalanceAgorot); Assert.Equal(3, remote.History().Count);
+        Assert.Throws<ArgumentException>(() => remote.SignUp("x", null, "12", "1234"));
+        Assert.True(requests > 8);
+        remote.Dispose(); await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void Mistaken_load_can_be_taken_back()
+    {
+        var c = NewCustomer(100);
+        Assert.Equal(100, _store.Reduce(c.Id, 500)); Assert.Equal(0, _store.Reduce(c.Id, 500));
+        Assert.Equal(0, _store.LoadedSince(DateTime.UtcNow.AddMinutes(-5)));
     }
 
     [Fact]
@@ -164,9 +205,9 @@ public sealed class CoreTests : IDisposable
     public void Owner_changes_are_seen_by_the_kiosk()
     {
         using var owner = new Store(_file);
-        Assert.False(_store.ChangedElsewhere());
-        _store.SetSetting("title", "a"); Assert.False(_store.ChangedElsewhere());
-        owner.CreateVoucher(100); Assert.True(_store.ChangedElsewhere()); Assert.False(_store.ChangedElsewhere());
+        var v = _store.DataVersion;
+        _store.SetSetting("title", "a"); Assert.Equal(v, _store.DataVersion);
+        owner.CreateVoucher(100); Assert.NotEqual(v, _store.DataVersion);
         Assert.Single(_store.GetVouchers());
     }
 

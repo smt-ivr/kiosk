@@ -16,8 +16,9 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet test tests/Kiosk.Tests -c Release
-      - run: dotnet publish src/Kiosk.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o out
-      - run: del out\*.pdb; copy scripts\*.* out
+      - run: dotnet publish src/Kiosk.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o out
+      # The native libraries stay next to the program: unpacking them to a temporary folder would let a customer replace what the service loads.
+      - run: del out\*.pdb; copy scripts\*.* out; dir out
       - name: Check that the program starts
         shell: pwsh
         run: |
