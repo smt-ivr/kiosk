@@ -44,7 +44,9 @@ $app = Start-Process "$dir\Kiosk.exe" -PassThru
 Start-Sleep 8
 Check 'owner manages the shared data' (-not $app.HasExited -and (Test-Path "$shared\kiosk.db-shm"))
 # Update over a running copy, the way the program starts it.
-$p = Start-Process dist\Kiosk-Setup.exe '/SILENT /SUPPRESSMSGBOXES /NORESTART /REOPEN=window' -PassThru -Wait
+$p = Start-Process dist\Kiosk-Setup.exe '/SILENT /SUPPRESSMSGBOXES /NORESTART /REOPEN=window' -PassThru
+# Not -Wait: that would also wait for the reopened kiosk.
+if (-not $p.WaitForExit(120000)) { throw 'FAILED: the update did not finish' }
 Start-Sleep 8
 $again = @(Get-Process Kiosk -ErrorAction SilentlyContinue)
 Check 'update replaces the running copy and reopens it' ($p.ExitCode -eq 0 -and $app.HasExited -and $again.Count -eq 1)
