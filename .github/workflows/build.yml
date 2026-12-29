@@ -17,14 +17,17 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet test tests/Kiosk.Tests -c Release
       - run: dotnet publish src/Kiosk.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o out
-      - run: del out\*.pdb; copy scripts\setup-kiosk.ps1 out
+      - run: del out\*.pdb; copy scripts\*.* out
       - name: Check that the program starts
         shell: pwsh
         run: |
-          $p = Start-Process out\Kiosk.exe -ArgumentList '--windowed' -PassThru
+          $p = Start-Process out\Kiosk.exe -PassThru
           Start-Sleep 10
           if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\Kiosk\errors.log" -ErrorAction SilentlyContinue; throw "Kiosk.exe exited with $($p.ExitCode)" }
           Stop-Process -Id $p.Id
+      - name: Check installing, rescuing and removing
+        shell: powershell
+        run: ./tests/install-test.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Kiosk-win-x64

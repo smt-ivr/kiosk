@@ -82,12 +82,12 @@ public sealed class MainWindow : Window
             Ui.Text("הגדרה ראשונה", 26, true),
             Ui.Text($"בחרו סיסמת מנהל, לפחות {AdminPassword.MinLength} תווים. היא תידרש לניהול וליציאה מהקיוסק.", color: Ui.Muted),
             one, two, error,
-            Ui.Button("שמירה והמשך", () =>
+            Ui.Row(Ui.Button("שמירה והמשך", () =>
             {
                 if ((one.Text ?? "").Length < AdminPassword.MinLength) error.Text = "הסיסמה קצרה מדי.";
                 else if (one.Text != two.Text) error.Text = "הסיסמאות אינן זהות.";
                 else { _password.Set(one.Text!); ShowAdmin(); }
-            }, true)));
+            }, true), Ui.Button("סגירה בלי להגדיר", Exit))));
     }
 
     // ---- customer screen ----
@@ -203,7 +203,14 @@ public sealed class MainWindow : Window
     internal void ShowAdmin()
     {
         _session = NewSession(null);
-        Content = new AdminView(this, _store, _password, Logout, () => { _exitAllowed = true; Close(); });
+        Content = new AdminView(this, _store, _password, Logout, Exit);
+    }
+
+    private void Exit()
+    {
+        _exitAllowed = true;
+        Close();
+        Program.SignOutIfShell();
     }
 
     private static Control Centered(Control c)

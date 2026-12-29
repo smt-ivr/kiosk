@@ -14,13 +14,14 @@ public static class Program
     public static string DataDir { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kiosk");
 
-    /// <summary>--windowed runs in an ordinary window without locking the computer, for trying things out.</summary>
+    /// <summary>Only --kiosk locks the computer; opening the program normally never does.</summary>
     public static bool Locked { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
     {
-        Locked = OperatingSystem.IsWindows() && !args.Contains("--windowed");
+        Locked = OperatingSystem.IsWindows() && args.Contains("--kiosk");
+        if (args is ["--set-password", var db]) return SetPassword(db);
         Directory.CreateDirectory(DataDir);
         var mutex = new Mutex(true, "Local\\KioskApp", out var first);
         if (!first) return 1;
@@ -35,6 +36,31 @@ public static class Program
             return 2;
         }
     }
+
+    /// <summary>
+    /// Used by rescue.ps1 for a forgotten password. Needs a Windows administrator, so a customer cannot use it.
+    /// The new password arrives on standard input as base64 UTF-8, which keeps it off the command line.
+    /// </summary>
+    private static int SetPassword(string db)
+    {
+        if (!Environment.IsPrivilegedProcess || !File.Exists(db)) return 3;
+        try
+        {
+            using var store = new Store(db);
+            new AdminPassword(store).Set(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(Console.In.ReadLine() ?? "")));
+            return 0;
+        }
+        catch (ArgumentException) { return 4; }
+    }
+
+    /// <summary>When the kiosk replaces the desktop there is nothing behind it, so closing it signs out to the Windows sign-in screen.</summary>
+    public static void SignOutIfShell()
+    {
+        if (OperatingSystem.IsWindows() && Locked && GetShellWindow() == 0)
+            Process.Start(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/l");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")] private static extern nint GetShellWindow();
 }
 
 public sealed class KioskApplication : Application
