@@ -14,7 +14,7 @@ public sealed record CloudOptions
 {
     public const string Site = "https://smti.uk/kiosk";
     /// <summary>The program offers the connection only once the site is open.</summary>
-    public const bool Available = false;
+    public const bool Available = true;
     public string Url { get; init; } = Site;
     public string User { get; init; } = "";
     public string Device { get; init; } = "";

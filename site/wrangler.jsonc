@@ -10,7 +10,8 @@
     { "pattern": "smti.uk/kiosk/*", "zone_name": "smti.uk" }
   ],
   // Everything is stored in Durable Objects, so there is no database to create by hand.
-  "assets": { "directory": "public", "binding": "ASSETS" },
+  // The pages are part of the Worker itself.
+  "rules": [{ "type": "Text", "globs": ["pages/*"], "fallthrough": true }],
   "durable_objects": {
     "bindings": [
       { "name": "ACCOUNTS", "class_name": "Account" },

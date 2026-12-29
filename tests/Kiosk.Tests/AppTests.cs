@@ -93,6 +93,7 @@ public sealed class AppTests
             All<ComboBox>(w).First(x => x.Name == "Kind").SelectedIndex = 1;
             Box(w, "RoomPrice").Text = "0.25";
             Shot(w, "7-settings");
+            w.Height = 2700; Shot(w, "7b-settings-all"); w.Height = 800;
             Assert.Equal((true, 25L), (KioskOptions.Load(store).Room, KioskOptions.Load(store).RoomPriceAgorot));
             w.Close();
 

@@ -1,4 +1,7 @@
 import type { Reply } from "./account";
+import indexHtml from "../pages/index.html";
+import styleCss from "../pages/style.css";
+import appJs from "../pages/app.js.txt";
 export { Account, Registry } from "./account";
 
 // The site relays between the owner's browser and the kiosk computers, and keeps encrypted backups.
@@ -37,6 +40,21 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
   } catch { return null; }
 }
 
+const PAGES: Record<string, [type: string, body: string]> = {
+  "/kiosk/": ["text/html", indexHtml], "/kiosk/style.css": ["text/css", styleCss], "/kiosk/app.js": ["text/javascript", appJs],
+};
+
+function page(url: URL): Response {
+  if (url.pathname === "/kiosk") return Response.redirect(url.origin + "/kiosk/", 307);
+  const found = PAGES[url.pathname];
+  if (!found) return new Response("Not found", { status: 404 });
+  return new Response(found[1], { headers: {
+    "content-type": found[0] + "; charset=utf-8", "cache-control": "no-cache",
+    "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+  } });
+}
+
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
 function cookie(value: string, age: number, url: URL) {
@@ -47,7 +65,7 @@ function cookie(value: string, age: number, url: URL) {
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/kiosk/api/")) return env.ASSETS.fetch(request);
+    if (!url.pathname.startsWith("/kiosk/api/")) return page(url);
     const path = url.pathname.slice("/kiosk/api/".length);
     const ip = request.headers.get("cf-connecting-ip") ?? "local";
     const account = (user: string) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(user));
