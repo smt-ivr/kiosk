@@ -2,10 +2,9 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
 permissions:
-  contents: write # for publishing the installer of a version tag
+  contents: write # for publishing a new version
 jobs:
   windows:
     runs-on: windows-latest
@@ -41,13 +40,16 @@ jobs:
         with:
           name: Kiosk-Setup
           path: dist
-      - name: Publish the version
-        if: startsWith(github.ref, 'refs/tags/v')
+      # A version is published once, when a commit on main raises <Version> and everything above has passed.
+      - name: Publish a new version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The release may already exist, when the tag was made on the GitHub releases page.
-          gh release view $env:GITHUB_REF_NAME *> $null
-          if ($LASTEXITCODE) { gh release create $env:GITHUB_REF_NAME dist/Kiosk-Setup.exe --title $env:GITHUB_REF_NAME --generate-notes }
-          else { gh release upload $env:GITHUB_REF_NAME dist/Kiosk-Setup.exe --clobber }
+          $tag = 'v' + ([xml](Get-Content src/Kiosk.App/Kiosk.App.csproj)).Project.PropertyGroup.Version
+          $published = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name'
+          if ($LASTEXITCODE) { throw 'Could not read the published versions' }
+          if (@($published) -contains $tag) { "$tag is already published"; exit 0 }
+          gh release create $tag dist/Kiosk-Setup.exe --target $env:GITHUB_SHA --title $tag.Substring(1) --generate-notes
+          if ($LASTEXITCODE) { throw 'Publishing failed' }
