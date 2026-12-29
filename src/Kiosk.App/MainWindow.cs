@@ -1,0 +1,252 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Kiosk.Core;
+
+namespace Kiosk.App;
+
+public sealed class MainWindow : Window
+{
+    private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(3);
+    private readonly Store _store;
+    private readonly IAppLauncher _launcher;
+    private readonly TimeProvider _clock;
+    private readonly bool _locked;
+    private readonly AdminPassword _password;
+    private readonly AttemptLimiter _codeLimiter, _adminLimiter;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private Session _session;
+    private SessionBar? _bar;
+    private long _lastInput;
+    private bool _exitAllowed;
+
+    public MainWindow(Store store, IAppLauncher launcher, TimeProvider clock, bool locked)
+    {
+        (_store, _launcher, _clock, _locked) = (store, launcher, clock, locked);
+        _password = new AdminPassword(store);
+        _codeLimiter = new AttemptLimiter(clock);
+        _adminLimiter = new AttemptLimiter(clock);
+        Title = "קיוסק";
+        FlowDirection = FlowDirection.RightToLeft;
+        (Width, Height) = (1280, 800);
+        if (locked)
+        {
+            WindowDecorations = WindowDecorations.None;
+            WindowState = WindowState.FullScreen;
+            Topmost = true;
+            ShowInTaskbar = false;
+        }
+        _session = NewSession(null);
+        _lastInput = clock.GetTimestamp();
+        AddHandler(PointerMovedEvent, (_, _) => _lastInput = clock.GetTimestamp(), RoutingStrategies.Tunnel, true);
+        AddHandler(KeyDownEvent, (_, _) => _lastInput = clock.GetTimestamp(), RoutingStrategies.Tunnel, true);
+        Closing += (_, e) => { if (_locked && !_exitAllowed) e.Cancel = true; };
+        Closed += (_, _) => { _timer.Stop(); _session.StopApp(); _bar?.Close(); };
+        _timer.Tick += (_, _) => OnTick();
+        _timer.Start();
+        if (_password.IsSet) ShowHome(); else ShowFirstRun();
+    }
+
+    private Session NewSession(string? code)
+    {
+        var s = new Session(_store, _launcher, _clock, code);
+        s.AppEnded += OnAppEnded;
+        return s;
+    }
+
+    internal void OnTick()
+    {
+        _session.Tick();
+        if (_session.Current != null) { _bar?.Refresh(); return; }
+        if (_password.IsSet && _clock.GetElapsedTime(_lastInput) > IdleLimit && (_session.Code != null || Content is AdminView)) Logout();
+    }
+
+    private void Logout()
+    {
+        _session = NewSession(null);
+        _lastInput = _clock.GetTimestamp();
+        ShowHome();
+    }
+
+    // ---- first run ----
+    private void ShowFirstRun()
+    {
+        var one = new TextBox { PasswordChar = '●', PlaceholderText = "סיסמת מנהל" };
+        var two = new TextBox { PasswordChar = '●', PlaceholderText = "הקלדה חוזרת" };
+        var error = Ui.Text("", color: Ui.Danger);
+        Content = Centered(Ui.Column(
+            Ui.Text("הגדרה ראשונה", 26, true),
+            Ui.Text($"בחרו סיסמת מנהל, לפחות {AdminPassword.MinLength} תווים. היא תידרש לניהול וליציאה מהקיוסק.", color: Ui.Muted),
+            one, two, error,
+            Ui.Button("שמירה והמשך", () =>
+            {
+                if ((one.Text ?? "").Length < AdminPassword.MinLength) error.Text = "הסיסמה קצרה מדי.";
+                else if (one.Text != two.Text) error.Text = "הסיסמאות אינן זהות.";
+                else { _password.Set(one.Text!); ShowAdmin(); }
+            }, true)));
+    }
+
+    // ---- customer screen ----
+    internal void ShowHome(string message = "")
+    {
+        var error = Ui.Text(message, 18, color: Ui.Danger);
+        Control account;
+        if (_session.Code == null)
+        {
+            var code = new TextBox { PlaceholderText = "קוד בן 10 ספרות", Width = 240, MaxLength = 10, FontSize = 18, Name = "Code" };
+            void Login()
+            {
+                if (_codeLimiter.IsLocked) { error.Text = "יותר מדי ניסיונות. נסו שוב בעוד דקה."; return; }
+                if (_store.FindVoucher((code.Text ?? "").Trim()) is not { Active: true } v)
+                {
+                    _codeLimiter.Failed();
+                    error.Text = "הקוד אינו תקין.";
+                    return;
+                }
+                _codeLimiter.Succeeded();
+                _session = NewSession(v.Code);
+                ShowHome();
+            }
+            code.KeyDown += (_, e) => { if (e.Key == Key.Enter) Login(); };
+            account = Ui.Row(code, Ui.Button("כניסה", Login, true));
+        }
+        else account = Ui.Row(Ui.Text("יתרה: " + Ui.Money(_session.Balance), 22, true), Ui.Button("יציאה", Logout));
+
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        DockPanel.SetDock(account, Dock.Right);
+        header.Children.Add(account);
+        header.Children.Add(Ui.Text(_store.GetSetting("title") ?? "ברוכים הבאים", 30, true));
+
+        var tiles = new WrapPanel();
+        foreach (var app in _store.GetApps(true)) tiles.Children.Add(Tile(app));
+        if (tiles.Children.Count == 0) tiles.Children.Add(Ui.Text("עדיין לא הוגדרו תוכנות. מוסיפים אותן במסך הניהול.", 18, color: Ui.Muted));
+
+        var admin = Ui.Button("ניהול", ShowAdminLogin);
+        admin.HorizontalAlignment = HorizontalAlignment.Left;
+        var root = new DockPanel { Margin = new Thickness(40, 28) };
+        DockPanel.SetDock(header, Dock.Top); DockPanel.SetDock(error, Dock.Top); DockPanel.SetDock(admin, Dock.Bottom);
+        root.Children.AddRange([header, error, admin, new ScrollViewer { Content = tiles, Margin = new Thickness(0, 16) }]);
+        Content = root;
+    }
+
+    private Button Tile(KioskApp app)
+    {
+        var letter = new Border
+        {
+            Width = 64, Height = 64, CornerRadius = new CornerRadius(14), Background = Ui.Accent, HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new TextBlock { Text = app.Name[..1], FontSize = 32, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+        };
+        var name = Ui.Text(app.Name, 19, true);
+        var price = Ui.Text(Ui.Price(app), 15, color: Ui.Muted);
+        name.TextAlignment = price.TextAlignment = TextAlignment.Center;
+        name.MaxLines = 2;
+        var b = new Button
+        {
+            Width = 210, Height = 190, Margin = new Thickness(0, 0, 0, 18), Background = Brushes.White, BorderBrush = Ui.Line, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14), HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+            Content = Ui.Column(letter, name, price), Tag = app,
+        };
+        b.Margin = new Thickness(9);
+        b.Click += (_, _) => Launch(app);
+        return b;
+    }
+
+    internal void Launch(KioskApp app)
+    {
+        if (app.Pricing != PricingMode.Free && _session.Code == null) { ShowHome("כדי לפתוח תוכנה בתשלום יש להזין קוד."); return; }
+        try { _session.Launch(app); }
+        catch (InsufficientFundsException) { ShowHome("היתרה אינה מספיקה לפתיחת התוכנה."); return; }
+        catch (Exception) { ShowHome("התוכנה לא נפתחה, והתשלום הוחזר. נא לפנות למפעיל."); return; }
+
+        Topmost = false; // the app opens above this window, which stays behind it as the desktop
+        Content = Centered(Ui.Column(
+            Ui.Text(app.Name + " פועלת", 26, true),
+            Ui.Button("חזרה לתוכנה", () => _session.ActivateApp(), true),
+            Ui.Button("סיום וסגירת התוכנה", () => _session.StopApp())));
+        _bar = new SessionBar(_session);
+        _bar.Show();
+        _bar.Refresh();
+    }
+
+    private void OnAppEnded(bool outOfFunds)
+    {
+        _bar?.Close();
+        _bar = null;
+        _lastInput = _clock.GetTimestamp();
+        if (_locked) { Topmost = true; Activate(); }
+        ShowHome(outOfFunds ? "היתרה הסתיימה והתוכנה נסגרה." : "");
+    }
+
+    // ---- admin ----
+    private void ShowAdminLogin()
+    {
+        var box = new TextBox { PasswordChar = '●', PlaceholderText = "סיסמת מנהל", Name = "Password" };
+        var error = Ui.Text("", color: Ui.Danger);
+        void Enter()
+        {
+            if (_adminLimiter.IsLocked) { error.Text = "יותר מדי ניסיונות. נסו שוב בעוד דקה."; return; }
+            if (!_password.Verify(box.Text ?? "")) { _adminLimiter.Failed(); error.Text = "הסיסמה שגויה."; return; }
+            _adminLimiter.Succeeded();
+            ShowAdmin();
+        }
+        box.KeyDown += (_, e) => { if (e.Key == Key.Enter) Enter(); };
+        Content = Centered(Ui.Column(Ui.Text("כניסת מנהל", 26, true), box, error,
+            Ui.Row(Ui.Button("כניסה", Enter, true), Ui.Button("ביטול", () => ShowHome()))));
+        box.AttachedToVisualTree += (_, _) => box.Focus();
+        box.Focus();
+    }
+
+    internal void ShowAdmin()
+    {
+        _session = NewSession(null);
+        Content = new AdminView(this, _store, _password, Logout, () => { _exitAllowed = true; Close(); });
+    }
+
+    private static Control Centered(Control c)
+    {
+        var card = Ui.Card(c);
+        (card.Width, card.HorizontalAlignment, card.VerticalAlignment) = (460, HorizontalAlignment.Center, VerticalAlignment.Center);
+        return card;
+    }
+}
+
+/// <summary>Small strip that stays above the running app and shows what is left.</summary>
+sealed class SessionBar : Window
+{
+    private readonly Session _session;
+    private readonly TextBlock _status = Ui.Text("", 16, true, Brushes.White);
+
+    public SessionBar(Session session)
+    {
+        _session = session;
+        FlowDirection = FlowDirection.RightToLeft;
+        WindowDecorations = WindowDecorations.None;
+        (Topmost, ShowInTaskbar, ShowActivated, CanResize) = (true, false, false, false);
+        (Width, Height) = (460, 48);
+        var end = Ui.Button("סיום", session.StopApp);
+        end.Background = Brushes.White;
+        end.Padding = new Thickness(16, 5);
+        end.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(end, Dock.Right);
+        Content = new DockPanel { Margin = new Thickness(14, 0), Children = { end, _status } };
+        Closing += (_, _) => { if (_session.Current != null) _session.StopApp(); };
+        Opened += (_, _) =>
+        {
+            if (Screens.Primary is { } s) Position = new PixelPoint(s.Bounds.X + (int)(s.Bounds.Width - Width * s.Scaling) / 2, s.Bounds.Y);
+        };
+    }
+
+    public void Refresh()
+    {
+        var left = _session.TimeLeft;
+        _status.Text = left is { } t ? $"זמן שנותר: {(int)t.TotalMinutes}:{t.Seconds:00}   יתרה: {Ui.Money(_session.Balance)}"
+            : _session.Code == null ? _session.Current?.Name ?? "" : "יתרה: " + Ui.Money(_session.Balance);
+        var ending = left < TimeSpan.FromMinutes(2);
+        if (ending) _status.Text += "   נא לשמור!";
+        Background = ending ? Ui.Danger : Ui.Ink;
+    }
+}
