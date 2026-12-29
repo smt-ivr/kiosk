@@ -13,14 +13,14 @@ sealed class AdminView : UserControl
     private readonly AdminPassword _password;
     private readonly TabControl _tabs;
 
-    public AdminView(Window window, Store store, AdminPassword password, Action done, Action exit)
+    public AdminView(Window window, Store store, AdminPassword password, Action done, Action exit, Func<string>? uninstall)
     {
         (_window, _store, _password) = (window, store, password);
         _tabs = new TabControl();
         _tabs.Items.Add(new TabItem { Header = "תוכנות", Content = Apps() });
         _tabs.Items.Add(new TabItem { Header = "קודים", Content = Codes() });
         _tabs.Items.Add(new TabItem { Header = "דוח", Content = Report() });
-        _tabs.Items.Add(new TabItem { Header = "הגדרות", Content = Settings(exit) });
+        _tabs.Items.Add(new TabItem { Header = "הגדרות", Content = Settings(exit, uninstall) });
         _tabs.SelectionChanged += (_, e) => { if (e.Source == _tabs && _tabs.SelectedIndex == 2) ((TabItem)_tabs.Items[2]!).Content = Report(); };
 
         var back = Ui.Button("חזרה לקיוסק", done, true);
@@ -162,13 +162,15 @@ sealed class AdminView : UserControl
     }
 
     // ---- settings ----
-    private Control Settings(Action exit)
+    private Control Settings(Action exit, Func<string>? uninstall)
     {
         var title = new TextBox { Text = _store.GetSetting("title") ?? "ברוכים הבאים", Width = 340, MaxLength = 60 };
         var old = new TextBox { PasswordChar = '●', PlaceholderText = "סיסמה נוכחית", Width = 220 };
         var fresh = new TextBox { PasswordChar = '●', PlaceholderText = "סיסמה חדשה", Width = 220 };
         var info = Ui.Text("", color: Ui.Accent);
-        return Scroll(info,
+        var items = new List<Control>
+        {
+            info,
             Ui.Card(Ui.Column(Ui.Text("כותרת מסך הלקוח", 20, true),
                 Ui.Row(title, Ui.Button("שמירה", () => { _store.SetSetting("title", title.Text ?? ""); info.Text = "הכותרת נשמרה."; }, true)))),
             Ui.Card(Ui.Column(Ui.Text("שינוי סיסמת מנהל", 20, true),
@@ -178,7 +180,13 @@ sealed class AdminView : UserControl
                     else if ((fresh.Text ?? "").Length < AdminPassword.MinLength) info.Text = $"נדרשים לפחות {AdminPassword.MinLength} תווים.";
                     else { _password.Set(fresh.Text!); old.Text = fresh.Text = ""; info.Text = "הסיסמה שונתה."; }
                 }, true)))),
-            Confirmed("סגירת הקיוסק", exit));
+            Confirmed("סגירת הקיוסק", exit),
+        };
+        if (uninstall != null)
+            items.Add(Ui.Card(Ui.Column(Ui.Text("הסרה מהמחשב", 20, true),
+                Ui.Text("מוחקת את התוכנה, את כל הקודים והיתרות, את הדוחות ואת הגדרות הנעילה. אי אפשר לשחזר אותם. נדרשת הרשאת מנהל Windows.", color: Ui.Muted),
+                Confirmed("הסרת הקיוסק מהמחשב", () => info.Text = uninstall()))));
+        return Scroll([.. items]);
     }
 
     /// <summary>A button that acts only on a second click.</summary>
@@ -188,7 +196,7 @@ sealed class AdminView : UserControl
         Button b = null!;
         b = Ui.Button(text, () =>
         {
-            if (armed) { action(); return; }
+            if (armed) { (armed, b.Content) = (false, text); action(); return; }
             armed = true;
             b.Content = "לחצו שוב לאישור";
             b.Foreground = Ui.Danger;

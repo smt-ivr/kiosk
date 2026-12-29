@@ -7,7 +7,11 @@ $dir = "$env:ProgramFiles\Kiosk"
 $p = Start-Process dist\Kiosk-Setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
 Check 'installer finished' ($p.ExitCode -eq 0 -and (Test-Path "$dir\Kiosk.exe"))
 $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
-Check 'start menu shortcuts' (@(Get-ChildItem $menu -Recurse -Filter *.lnk | Where-Object { (New-Object -ComObject WScript.Shell).CreateShortcut($_.FullName).TargetPath -like "$dir\*" }).Count -eq 4)
+# Read the shortcut files directly: WScript.Shell cannot open Hebrew file names on an English system.
+$latin = [Text.Encoding]::GetEncoding(28591)
+$links = @(Get-ChildItem $menu -Recurse -Filter *.lnk | Where-Object { [IO.File]::ReadAllText($_.FullName, $latin).Replace("`0", '') -match 'Program Files\\Kiosk' })
+$links | ForEach-Object { Write-Host "shortcut: $($_.FullName)" }
+Check 'start menu shortcuts' ($links.Count -eq 4)
 $entry = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0C1F5E-3C0B-4C0E-9B57-5D2C8A7F41E3}_is1'
 Check 'listed in Windows apps' (Test-Path $entry)
 $plain = 'Aa1!' + [guid]::NewGuid().ToString('N').Substring(0, 12)

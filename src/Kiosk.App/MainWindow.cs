@@ -93,6 +93,7 @@ public sealed class MainWindow : Window
     // ---- customer screen ----
     internal void ShowHome(string message = "")
     {
+        Topmost = _locked;
         var error = Ui.Text(message, 18, color: Ui.Danger);
         Control account;
         if (_session.Code == null)
@@ -177,7 +178,7 @@ public sealed class MainWindow : Window
         _bar?.Close();
         _bar = null;
         _lastInput = _clock.GetTimestamp();
-        if (_locked) { Topmost = true; Activate(); }
+        if (_locked) Activate();
         ShowHome(outOfFunds ? "היתרה הסתיימה והתוכנה נסגרה." : "");
     }
 
@@ -203,7 +204,25 @@ public sealed class MainWindow : Window
     internal void ShowAdmin()
     {
         _session = NewSession(null);
-        Content = new AdminView(this, _store, _password, Logout, Exit);
+        Content = new AdminView(this, _store, _password, Logout, Exit, File.Exists(Uninstaller) ? Uninstall : null);
+    }
+
+    private static string Uninstaller => Path.Combine(AppContext.BaseDirectory, "unins000.exe");
+
+    /// <summary>Opens the Windows uninstaller, which asks for confirmation, closes this program and deletes everything. Returns an error or "".</summary>
+    private string Uninstall()
+    {
+        Topmost = false; // otherwise the uninstaller would open behind the kiosk
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Uninstaller) { UseShellExecute = true, Verb = "runas" });
+            return "";
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            Topmost = _locked;
+            return "ההסרה לא התחילה. נדרש אישור של מנהל Windows.";
+        }
     }
 
     private void Exit()

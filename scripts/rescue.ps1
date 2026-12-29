@@ -37,7 +37,10 @@ if ($Action -eq 'Remove' -and -not $FromUninstaller -and (Test-Path -LiteralPath
 }
 
 # Only the copy next to this script is closed.
-Get-Process Kiosk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+$running = @(Get-Process Kiosk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+$desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
+$empty = @($running | ForEach-Object { $_.SessionId } | Where-Object { $desktops -notcontains $_ } | Select-Object -Unique)
+$running | Stop-Process -Force
 Start-Sleep 1
 
 $profiles = Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath) }
@@ -74,6 +77,16 @@ function Restore-Desktop($userProfile) {
             reg.exe unload 'HKU\KioskRescue' | Out-Null
             if ($LASTEXITCODE -ne 0) { Write-Warning 'Restart the computer to finish.' }
         }
+    }
+}
+
+# A kiosk user has no desktop behind the kiosk, so after closing it only an empty screen is left.
+# Those users are signed out, after a delay that lets this script and the uninstaller finish.
+function Exit-EmptySessions {
+    foreach ($id in $empty) {
+        $code = "Start-Sleep 10; (Add-Type -Name W -Namespace K -PassThru -MemberDefinition '[DllImport(""wtsapi32"")] public static extern bool WTSLogoffSession(IntPtr s, int id, bool wait);')::WTSLogoffSession([IntPtr]::Zero, $id, `$false)"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+        Start-Process powershell.exe "-NoProfile -EncodedCommand $encoded" -WindowStyle Hidden -WorkingDirectory $env:SystemRoot
     }
 }
 
@@ -127,3 +140,4 @@ switch ($Action) {
         Write-Host 'Done. The kiosk was removed.'
     }
 }
+Exit-EmptySessions
