@@ -42,6 +42,8 @@ Name: "{group}\חילוץ ואיפוס סיסמה"; Filename: "{app}\rescue.cmd"
 Name: "{group}\הסרת הקיוסק"; Filename: "{uninstallexe}"
 
 [Run]
+; Undoes what a lock by version 0.6.0 or 0.6.1 may have left in Windows
+Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\lock-here.ps1"" -Restore"; Flags: runhidden
 Filename: "{app}\Kiosk.exe"; Description: "פתיחת הקיוסק (בלי נעילה)"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; After an update started from inside the program
 Filename: "{app}\Kiosk.exe"; Parameters: "{code:ReopenParameters}"; Check: MustReopen; Flags: nowait runasoriginaluser

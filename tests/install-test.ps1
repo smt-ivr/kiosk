@@ -52,35 +52,33 @@ $acl = icacls "$shared\kiosk.db" | Out-String
 Check 'only the owner can write, not the kiosk user' ($acl -notmatch 'kiosktest' -and $acl -match "$($env:USERNAME):.*\(M\)")
 Check 'other users cannot read' ($acl -notmatch 'BUILTIN\\Users|Everyone|Authenticated')
 Check 'service answers' (Test-Service)
-# Locked in the owner's own account: closed by force, the screen must come back.
-$screen = Start-Process "$dir\Kiosk.exe" '--kiosk' -PassThru
-Start-Sleep 8
-Check 'a guard watches the locked screen' ([bool](Screens | Where-Object { $_.CommandLine -match '--guard' }))
-Stop-Process -Id $screen.Id -Force
-Start-Sleep 8
-$back = @(Screens | Where-Object { $_.CommandLine -match '--kiosk' -and $_.CommandLine -notmatch '--guard' })
-Check 'the locked screen comes back after being closed by force' ($back.Count -eq 1 -and $back[0].ProcessId -ne $screen.Id)
-Screens | Sort-Object { $_.CommandLine -notmatch '--guard' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-Start-Sleep 2
-Check 'the locked screen can be stopped by an administrator' (-not (Screens))
-# Protection of the owner's own account, with a stand-in for the screen that closes by itself.
+# Locked in the owner's own account. The screen runs without administrator rights, as it does on a real computer.
+New-Item HKLM:\SOFTWARE\Kiosk\Here -Force | Out-Null # what version 0.6.1 left
+Set-ItemProperty HKLM:\SOFTWARE\Kiosk\Here -Name Sid -Value ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+$policy = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System'
+New-Item $policy -Force | Out-Null
+Set-ItemProperty $policy -Name DisableTaskMgr -Value 1 -Type DWord
 $system = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-$mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$consent = (Get-ItemProperty $system).ConsentPromptBehaviorAdmin
-function Get-TaskManagerPolicy { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableTaskMgr }
-$stand = New-Item -ItemType Directory "$env:SystemDrive\kiosk-stand-in" # not the temporary folder, whose short name differs from the path that Windows reports
-Copy-Item "$env:SystemRoot\System32\cmd.exe" "$stand\Kiosk.exe"
-$lock = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$dir\lock-here.ps1`" -Sid $mySid -Exe `"$stand\Kiosk.exe`"" -PassThru
-[void]$lock.Handle # keeps the exit code available
-for ($i = 0; $i -lt 60 -and -not (Get-ItemProperty HKLM:\SOFTWARE\Kiosk\Here -Name Ready -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-Check 'task manager is off and Windows asks for a password' ((Get-TaskManagerPolicy) -eq 1 -and (Get-ItemProperty $system).ConsentPromptBehaviorAdmin -eq 1)
-Check 'the next sign-in would restore' ([bool](Get-ScheduledTask -TaskName 'Kiosk Restore'))
-Start-Process "$stand\Kiosk.exe" '/c ping -n 8 127.0.0.1 >nul & exit 0 & --room' -WindowStyle Hidden
-$ended = $lock.WaitForExit(40000)
-Write-Host "lock ended: $ended, code $($lock.ExitCode)"
-Check 'the lock ends when the screen is closed properly' ($ended -and $lock.ExitCode -eq 0)
-Check 'Windows is as it was' (-not (Get-TaskManagerPolicy) -and (Get-ItemProperty $system).ConsentPromptBehaviorAdmin -eq $consent -and -not (Test-Path HKLM:\SOFTWARE\Kiosk\Here) -and -not (Get-ScheduledTask -TaskName 'Kiosk Restore' -ErrorAction SilentlyContinue))
-Remove-Item $stand -Recurse
+foreach ($c in @('Consent', 'ConsentPromptBehaviorAdmin'), @('Secure', 'PromptOnSecureDesktop')) { Set-ItemProperty HKLM:\SOFTWARE\Kiosk\Here -Name $c[0] -Value "$((Get-ItemProperty $system).($c[1]))" }
+$lock = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$dir\lock-here.ps1`"" -PassThru
+function Get-Closed { (Get-ItemProperty HKLM:\SOFTWARE\KioskWatch -ErrorAction SilentlyContinue).Closed }
+for ($i = 0; $i -lt 40 -and $null -eq (Get-Closed); $i++) { Start-Sleep -Milliseconds 500 }
+Check 'the settings that version 0.6.1 changed are restored' (-not (Get-ItemProperty $policy).DisableTaskMgr -and -not (Test-Path HKLM:\SOFTWARE\Kiosk\Here))
+Start-Process runas.exe ('/trustlevel:0x20000 "\"{0}\Kiosk.exe\" --room"' -f $dir)
+Start-Sleep 8
+$screen = @(Screens)
+$screen | ForEach-Object { Write-Host "screen: $($_.ProcessId) $($_.CommandLine)" }
+Check 'the locked screen runs alone' ($screen.Count -eq 1)
+Check 'without errors' (-not (Get-Process WerFault -ErrorAction SilentlyContinue) -and -not (Test-Path "$env:LOCALAPPDATA\Kiosk\errors.log"))
+foreach ($n in 1..3) {
+    Start-Process taskmgr.exe
+    for ($i = 0; $i -lt 40 -and (Get-Closed) -lt $n; $i++) { Start-Sleep -Milliseconds 250 }
+}
+Start-Sleep 2
+Check 'task manager is closed each time' ((Get-Closed) -ge 3 -and -not (Get-Process Taskmgr -ErrorAction SilentlyContinue))
+Check 'and the screen stays' (@(Screens).Count -eq 1 -and @(Screens)[0].ProcessId -eq $screen[0].ProcessId)
+Stop-Process -Id $screen[0].ProcessId -Force
+Check 'the watch ends together with the screen' ($lock.WaitForExit(15000) -and $null -eq (Get-Closed) -and -not (Screens))
 $app = Start-Process "$dir\Kiosk.exe" -PassThru
 Start-Sleep 8
 Check 'owner manages the shared data' (-not $app.HasExited -and (Test-Path "$shared\kiosk.db-shm"))

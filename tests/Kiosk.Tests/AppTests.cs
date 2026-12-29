@@ -126,6 +126,16 @@ public sealed class AppTests
             store.Reduce(store.SearchCustomers("")[0].Id, 100000);
             clock.Advance(61); room.OnTick();
             Assert.True(room.IsVisible); Assert.Contains(All<TextBox>(room), t => t.Name == "Login"); // locked again, next customer
+            // Task Manager was closed: a notice, and a warning from the third time
+            Window Message() => (Window)typeof(MainWindow).Assembly.GetType("Kiosk.App.MessageWindow")!.GetField("_open", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            room.TaskManagerClosed(1); Shot(Message(), "9-notice"); Assert.Contains(All<TextBlock>(Message()), t => t.Text == "שימו לב");
+            room.TaskManagerClosed(2); room.TaskManagerClosed(3); Shot(Message(), "9b-warning");
+            Assert.Contains(All<TextBlock>(Message()), t => t.Text == "אזהרה");
+            Click(Message(), "סגירה");
+            // Leaving needs only the manager password
+            Click(room, "ניהול"); Shot(room, "9c-leave");
+            Box(room, "Password").Text = "wrong"; Click(room, "יציאה מהנעילה"); Assert.True(room.IsVisible);
+            Box(room, "Password").Text = "secret1"; Click(room, "יציאה מהנעילה"); Assert.False(room.IsVisible);
         }, CancellationToken.None);
     }
 

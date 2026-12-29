@@ -30,8 +30,6 @@ public static class Program
     /// <summary>A locked user's screen, which reaches the data only through the service.</summary>
     public static bool Client { get; private set; }
 
-    public static string[] Arguments { get; private set; } = [];
-
     [STAThread]
     public static int Main(string[] args)
     {
@@ -40,10 +38,8 @@ public static class Program
         {
             if (args is ["--service"]) { using var data = OpenStore(); return Service.Run(data); }
             if (args is ["--probe"]) return Probe();
-            if (args is ["--guard", var watched, .. var original] && int.TryParse(watched, out var pid)) return Protection.Guard(pid, original);
             Mode = args.Contains("--room") ? ScreenMode.Room : args.Contains("--kiosk") ? ScreenMode.Apps : ScreenMode.Window;
             Client = args.Contains("--client");
-            Arguments = args;
             if (Mode != ScreenMode.Window) Protection.ShieldThis();
         }
         Directory.CreateDirectory(DataDir);
@@ -58,7 +54,7 @@ public static class Program
             LogError(e);
             mutex.Dispose();
             // Come back after a crash, but do not loop when startup itself is failing.
-            if (uptime.Elapsed > TimeSpan.FromSeconds(30) && (Mode == ScreenMode.Window || Client)) Process.Start(Environment.ProcessPath!, args);
+            if (uptime.Elapsed > TimeSpan.FromSeconds(30)) Process.Start(Environment.ProcessPath!, [.. args.Where(a => a != "--reopened"), "--reopened"]);
             return 2;
         }
     }

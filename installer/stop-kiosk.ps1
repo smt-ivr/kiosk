@@ -5,7 +5,7 @@ $running = @(Get-CimInstance Win32_Process -Filter "Name='Kiosk.exe'" | Where-Ob
 if (-not $running) { exit 0 }
 $desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
 $here = [Diagnostics.Process]::GetCurrentProcess().SessionId
-$ids = @($running | Sort-Object { $_.CommandLine -notmatch '--guard' } | ForEach-Object { [int]$_.ProcessId })
+$ids = @($running | ForEach-Object { [int]$_.ProcessId })
 Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue
 Wait-Process -Id $ids -Timeout 15 -ErrorAction SilentlyContinue
 # Without the kiosk, a locked user has either an empty screen or a free desktop, so those users are signed out. Session 0 is Windows itself.

@@ -48,7 +48,7 @@ if ($Action -ne 'Desktop') {
     $desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
     $leave = @($running | Where-Object { $_.SessionId -ne 0 -and ($_.CommandLine -match '--client' -or $desktops -notcontains $_.SessionId) } |
         ForEach-Object { [int]$_.SessionId } | Select-Object -Unique)
-    $running | Sort-Object { $_.CommandLine -notmatch '--guard' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     $others = @($leave | Where-Object { $_ -ne $here })
     if ($others) {
         $wts = Add-Type -Name Wts -Namespace KioskRescue -PassThru -MemberDefinition '[DllImport("wtsapi32")] public static extern bool WTSLogoffSession(System.IntPtr server, int id, bool wait);'
@@ -113,7 +113,7 @@ function Exit-ThisSession {
 # The service stops watching first, so that it does not sign out a user who has the regular desktop again.
 function Remove-Watch { if (Test-Path 'HKLM:\SOFTWARE\Kiosk\Users') { Remove-Item 'HKLM:\SOFTWARE\Kiosk\Users' -Recurse } }
 
-# Also undoes a lock in the owner's own account that was interrupted.
+# Also undoes what a lock by version 0.6.0 or 0.6.1 may have left.
 $lockScript = Join-Path $PSScriptRoot 'lock-here.ps1'
 if (Test-Path -LiteralPath $lockScript) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $lockScript -Restore }
 

@@ -414,19 +414,12 @@ sealed class AdminView : UserControl
             })));
         if (_actions.LockHere is { } here)
         {
-            var warned = false;
             card.Children.Add(Ui.Field("או בחשבון הזה, בלי משתמש נפרד", Ui.Row(Ui.Confirmed("נעילת המחשב הזה עכשיו", async () =>
             {
-                if (!warned && OperatingSystem.IsWindows() && Protection.NoPassword())
-                {
-                    warned = true;
-                    result.Text = "לחשבון הזה אין סיסמת Windows, ולכן לקוח שמבין במחשבים יוכל לעקוף את הנעילה. מומלץ להגדיר סיסמה. כדי לנעול בכל זאת, לחצו שוב.";
-                    return;
-                }
                 result.Text = "נועל...";
                 result.Text = await here(get().Room);
             }))));
-            card.Children.Add(Ui.Text("מנהל המשימות נחסם עד היציאה עם סיסמת המנהל. בחדר מחשבים הלקוח רואה גם את הקבצים שלכם ואת החשבונות הפתוחים בדפדפן.", 13, color: Ui.Muted));
+            card.Children.Add(Ui.Text("לביטול: ניהול, סיסמת מנהל, \"יציאה מהנעילה\". מנהל המשימות נסגר מיד כשפותחים אותו, והלקוח מקבל התראה. בחדר מחשבים הלקוח רואה גם את הקבצים שלכם ואת החשבונות הפתוחים בדפדפן.", 13, color: Ui.Muted));
         }
         card.Children.Add(result);
         return Ui.Card(card);

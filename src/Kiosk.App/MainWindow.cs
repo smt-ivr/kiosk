@@ -71,7 +71,7 @@ public sealed class MainWindow : Window
     internal void OnTick()
     {
         _time.Text = DateTime.Now.ToString("HH:mm");
-        if (OperatingSystem.IsWindows() && Program.Mode != ScreenMode.Window && !Program.Client) Protection.Watch(Program.Arguments);
+        if (OperatingSystem.IsWindows() && Program.Mode != ScreenMode.Window && !Program.Client && Protection.Closed is { } closed) TaskManagerClosed(closed);
         Usage u;
         try { u = _backend.Tick(); }
         catch (BackendUnavailableException) { if (!_connecting) ShowConnecting(); return; }
@@ -91,6 +91,18 @@ public sealed class MainWindow : Window
             && (_customer != null || Content != _home || _typing?.Invoke() == true)) SignOut();
     }
 
+    private int _closed, _attempts;
+
+    /// <summary>Tells the customer that Task Manager was closed, and warns from the third time. Counted again for each customer.</summary>
+    internal void TaskManagerClosed(int total)
+    {
+        if (total <= _closed) return;
+        _attempts += total - _closed;
+        _closed = total;
+        if (_attempts < 3) MessageWindow.Open("מנהל המשימות אינו זמין במחשב הזה, ולכן הוא נסגר.", "שימו לב", false, TimeSpan.FromSeconds(6));
+        else MessageWindow.Open($"ניסית לפתוח את מנהל המשימות {_attempts} פעמים. הפעולה אסורה במחשב הזה. נא להפסיק.", "אזהרה", true);
+    }
+
     /// <summary>Does what the owner asked from the site. True when the screen has changed.</summary>
     private bool Obey(Order order)
     {
@@ -108,6 +120,7 @@ public sealed class MainWindow : Window
 
     private void SignOut()
     {
+        _attempts = 0;
         _backend.SignOut();
         _customer = null;
         _lastInput = _clock.GetTimestamp();
@@ -316,7 +329,7 @@ public sealed class MainWindow : Window
         if (_exitAllowed) return;
         _lastInput = _clock.GetTimestamp();
         var message = reason switch { EndReason.Funds => "היתרה הסתיימה.", EndReason.Limit => "הזמן המרבי הסתיים.", _ => "" };
-        if (room) { _backend.SignOut(); _customer = null; } // the next customer finds a clean sign-in screen
+        if (room) { _backend.SignOut(); _customer = null; _attempts = 0; } // the next customer finds a clean sign-in screen
         ShowHome(message);
         if (Locked) Activate();
     }
@@ -360,18 +373,20 @@ public sealed class MainWindow : Window
         var box = CustomerPages.Password("סיסמת מנהל");
         box.Name = "Password";
         var error = Ui.Text("", color: Ui.Danger);
-        void Enter()
+        void Enter(bool leave = false)
         {
             try
             {
                 if (!_backend.VerifyAdmin(box.Text ?? "")) { error.Text = "הסיסמה שגויה."; return; }
-                if (_store != null) ShowAdmin(); else ShowLeave();
+                if (leave) Exit(); else if (_store != null) ShowAdmin(); else ShowLeave();
             }
             catch (TooManyAttemptsException) { error.Text = CustomerPages.Attempts; }
         }
         box.KeyDown += (_, e) => { if (e.Key == Key.Enter) Enter(); };
         Content = Screen(Center(Ui.Column(Ui.Icon(Ui.Lock, 40, Ui.Accent), Ui.Text("כניסת מנהל", 26, true), box, error,
-            Ui.Row(Ui.Button("כניסה", Enter, true), Ui.Button("ביטול", () => ShowHome())))));
+            Locked && _store != null
+                ? Ui.Row(Ui.Button("כניסה", () => Enter(), true), Ui.Button("יציאה מהנעילה", () => Enter(true)), Ui.Button("ביטול", () => ShowHome()))
+                : Ui.Row(Ui.Button("כניסה", () => Enter(), true), Ui.Button("ביטול", () => ShowHome())))));
         box.AttachedToVisualTree += (_, _) => box.Focus();
         box.Focus();
     }
@@ -407,19 +422,18 @@ public sealed class MainWindow : Window
     private static string Uninstaller => Script("unins000.exe");
 
     /// <summary>
-    /// Locks this Windows account: lock-here.ps1 turns off Task Manager and guards the screen as administrator, and then
-    /// this program starts again as the locked screen. Returns an error.
+    /// Locks this Windows account: lock-here.ps1 closes Task Manager whenever it opens, and this program starts again as
+    /// the locked screen. Returns an error.
     /// </summary>
     private async Task<string> LockHere(bool room)
     {
         if (!OperatingSystem.IsWindows()) return "";
-        var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
         const string refused = "הנעילה לא התחילה. נדרש אישור של מנהל Windows.";
         try
         {
-            using var p = Process.Start(Elevated("lock-here.ps1", $"-Sid {sid}"))!;
+            using var p = Process.Start(Elevated("lock-here.ps1", ""))!;
             // It goes on running for as long as the screen is locked.
-            for (var i = 0; !Protection.Ready; i++)
+            for (var i = 0; Protection.Closed == null; i++)
             {
                 if (i == 120 || p.HasExited) return refused;
                 await Task.Delay(250);
@@ -481,17 +495,23 @@ public sealed class MainWindow : Window
     }
 }
 
-/// <summary>A message from the owner, above everything.</summary>
+/// <summary>A message above everything. Only the newest one is shown.</summary>
 static class MessageWindow
 {
-    public static void Open(string text)
+    private static Window? _open;
+
+    public static void Open(string text, string title = "הודעה מהמפעיל", bool warning = false, TimeSpan? closeAfter = null)
     {
+        _open?.Close();
         var w = new Window { Title = "הודעה", FlowDirection = FlowDirection.RightToLeft, Topmost = true, ShowInTaskbar = false, CanResize = false,
-            SizeToContent = SizeToContent.WidthAndHeight, WindowStartupLocation = WindowStartupLocation.CenterScreen, WindowDecorations = WindowDecorations.None, Background = Ui.Night };
+            SizeToContent = SizeToContent.WidthAndHeight, WindowStartupLocation = WindowStartupLocation.CenterScreen, WindowDecorations = WindowDecorations.None, Background = warning ? Ui.Danger : Ui.Night };
         var message = Ui.Text(text, 22, true, Brushes.White);
         message.MaxWidth = 560;
-        w.Content = new Border { Padding = new Thickness(36), Child = Ui.Column(Ui.Text("הודעה מהמפעיל", 15, color: Ui.Pale), message, Ui.Button("סגירה", w.Close, true)) };
+        w.Content = new Border { Padding = new Thickness(36), Child = Ui.Column(Ui.Text(title, 15, true, warning ? Brushes.White : Ui.Pale), message, Ui.Button("סגירה", w.Close, true)) };
+        _open = w;
+        w.Closed += (_, _) => { if (_open == w) _open = null; };
         w.Show();
+        if (closeAfter is { } time) DispatcherTimer.RunOnce(w.Close, time);
     }
 }
 
