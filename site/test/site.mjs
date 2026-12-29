@@ -21,6 +21,7 @@ try {
 
   assert.equal((await fetch(base + "/kiosk", { redirect: "manual" })).status, 307);
   assert.match((await fetch(base + "/kiosk/")).headers.get("content-security-policy"), /default-src 'none'/);
+  for (const [file, part] of [["", "<!doctype html>"], ["style.css", "box-sizing"], ["app.js", "function showLogin"]]) assert.ok((await (await fetch(`${base}/kiosk/${file}`)).text()).includes(part), file);
   assert.equal((await post("login", { user: "owner", auth })).error, "auth"); // before anyone registered
   const pc = await post("device/join", { user: "owner", auth, wrap: "w", name: "one", create: true });
   assert.equal(pc.status, 200); assert.match(pc.token, /^[0-9a-f]{64}$/);

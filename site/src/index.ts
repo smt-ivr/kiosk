@@ -1,6 +1,6 @@
 import type { Reply } from "./account";
 import indexHtml from "../pages/index.html";
-import styleCss from "../pages/style.css";
+import styleCss from "../pages/style.css.txt";
 import appJs from "../pages/app.js.txt";
 export { Account, Registry } from "./account";
 
