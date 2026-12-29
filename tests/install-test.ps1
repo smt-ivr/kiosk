@@ -15,7 +15,11 @@ Check 'start menu shortcuts' ($links.Count -eq 4)
 $entry = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0C1F5E-3C0B-4C0E-9B57-5D2C8A7F41E3}_is1'
 Check 'listed in Windows apps' (Test-Path $entry)
 New-LocalUser mine -NoPassword | Out-Null # a user of the owner, which removal must keep
-$setup = @{ User = 'kiosktest'; Exe = "$dir\Kiosk.exe"; Create = $true }
+# Started the way the program and the shortcuts start it: a new Windows PowerShell with -File.
+function Run($script) {
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dir\$script" @args
+    if ($LASTEXITCODE -ne 0) { throw "$script failed" }
+}
 
 function Read-Settings {
     reg.exe load HKU\KioskCheck "$home1\NTUSER.DAT" | Out-Null
@@ -27,7 +31,7 @@ function Read-Settings {
     "$w $s"
 }
 
-& "$dir\setup-kiosk.ps1" @setup
+Run setup-kiosk.ps1 -User kiosktest -Create
 $sid = (Get-LocalUser kiosktest).SID.Value
 $home1 = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").LocalPath
 Check 'user created with a folder' (Test-Path "$home1\NTUSER.DAT")
@@ -45,7 +49,7 @@ $s = Read-Settings
 Check 'kiosk replaces the desktop' ($s -match 'Kiosk\.exe" --kiosk')
 Check 'task manager disabled' ($s -match 'DisableTaskMgr')
 
-& "$dir\rescue.ps1" -Action Desktop
+Run rescue.ps1 -Action Desktop
 $s = Read-Settings
 Check 'desktop restored' ($s -notmatch 'Kiosk\.exe')
 Check 'task manager restored' ($s -notmatch 'DisableTaskMgr')
@@ -53,13 +57,13 @@ Check 'task manager restored' ($s -notmatch 'DisableTaskMgr')
 # Data left by the earlier start check.
 $mine = "$env:LOCALAPPDATA\Kiosk"
 Check 'data exists' (Test-Path "$mine\kiosk.db")
-& "$dir\rescue.ps1" -Action Password -NewPassword 'newpass123'
+Run rescue.ps1 -Action Password -NewPassword 'newpass123'
 $short = $false
 try { & "$dir\rescue.ps1" -Action Password -NewPassword 'abc' } catch { $short = $_.Exception.Message -match 'too short' }
 Check 'short password refused' $short
 
-& "$dir\setup-kiosk.ps1" @setup
-& "$dir\rescue.ps1" -Action Remove -Force
+Run setup-kiosk.ps1 -User kiosktest -Create
+Run rescue.ps1 -Action Remove -Force
 Check 'created user deleted' (-not (Get-LocalUser kiosktest -ErrorAction SilentlyContinue))
 Check 'its folder deleted' (-not (Test-Path $home1))
 Check 'other users kept' ([bool](Get-LocalUser mine))

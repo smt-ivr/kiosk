@@ -9,12 +9,14 @@ To undo, run rescue.cmd.
 #Requires -RunAsAdministrator
 param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,20}$')][string]$User,
-    [string]$Exe = (Join-Path $PSScriptRoot 'Kiosk.exe'),
+    [string]$Exe,
     [string]$CopyFrom = (Join-Path $env:LOCALAPPDATA 'Kiosk'),
     [ValidatePattern('^S-1-[0-9-]+$')][string]$Owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
     [switch]$Create
 )
 $ErrorActionPreference = 'Stop'
+# Not a parameter default: Windows PowerShell has no $PSScriptRoot there when started with -File.
+if (-not $Exe) { $Exe = Join-Path $PSScriptRoot 'Kiosk.exe' }
 
 if ($User -eq $env:USERNAME) { throw "Choose a different user from the one running this script." }
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "File not found: $Exe" }
