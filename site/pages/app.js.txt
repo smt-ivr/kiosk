@@ -79,6 +79,9 @@ async function derive(user, password) {
   return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Always the newest version
+const download = () => el("a", { className: "download", href: "https://github.com/smt-ivr/kiosk/releases/latest/download/Kiosk-Setup.exe" }, "הורדת התוכנה ל-Windows");
+
 function showLogin() {
   clearTimeout(state.timer);
   state.turn++;
@@ -95,7 +98,7 @@ function showLogin() {
     } catch (x) { error.textContent = x.message; }
     submit.disabled = false;
   } }, el("h1", {}, "ניהול הקיוסק"), field("שם משתמש", user), field("סיסמה", password), error, submit,
-    muted("את החשבון פותחים בתוכנה, במחשב עצמו: ניהול ← הגדרות ← חיבור לאתר הניהול."))));
+    muted("את החשבון פותחים בתוכנה, במחשב עצמו: ניהול ← הגדרות ← חיבור לאתר הניהול."), download())));
   user.focus();
 }
 
@@ -118,7 +121,7 @@ async function open(page) {
     state.computers.map((c) => el("option", { value: c.id, selected: c.id === state.device }, (c.online ? "● " : "○ ") + c.name)));
   app.replaceChildren(el("div", { className: "shell" }, el("nav", {}, el("strong", {}, "ניהול הקיוסק"), pick,
     Object.entries(PAGES).map(([id, [name]]) => el("button", { onclick: () => open(id), ...(id === page ? { "aria-current": "page" } : {}) }, name)),
-    el("div", { className: "space" }), el("button", { onclick: async () => { await api("logout").catch(() => {}); showLogin(); } }, "יציאה")), main));
+    el("div", { className: "space" }), download(), el("button", { onclick: async () => { await api("logout").catch(() => {}); showLogin(); } }, "יציאה")), main));
   const show = (...c) => { if (turn === state.turn) main.replaceChildren(...c.flat(Infinity).filter(Boolean)); };
   const title = el("h1", {}, PAGES[page][0]);
   if (!current()) return show(title, muted("אין עדיין מחשבים בחשבון."));
