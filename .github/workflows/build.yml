@@ -5,7 +5,7 @@ on:
     tags: ['v*']
   pull_request:
 permissions:
-  contents: read
+  contents: write # for publishing the installer of a version tag
 jobs:
   windows:
     runs-on: windows-latest
@@ -25,10 +25,24 @@ jobs:
           Start-Sleep 10
           if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\Kiosk\errors.log" -ErrorAction SilentlyContinue; throw "Kiosk.exe exited with $($p.ExitCode)" }
           Stop-Process -Id $p.Id
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = ([xml](Get-Content src/Kiosk.App/Kiosk.App.csproj)).Project.PropertyGroup.Version
+          & $iscc "/DAppVersion=$version" installer\kiosk.iss
+          if ($LASTEXITCODE) { throw 'Installer build failed' }
       - name: Check installing, rescuing and removing
         shell: powershell
         run: ./tests/install-test.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: Kiosk-win-x64
-          path: out
+          name: Kiosk-Setup
+          path: dist
+      - name: Publish the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME dist/Kiosk-Setup.exe --title $env:GITHUB_REF_NAME --generate-notes

@@ -9,7 +9,8 @@ Without -Action it shows a menu.
 param(
     [ValidateSet('Desktop', 'Password', 'Remove')][string]$Action,
     [string]$NewPassword,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$FromUninstaller
 )
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot 'Kiosk.exe'
@@ -25,7 +26,17 @@ if ($Action -eq 'Remove' -and -not $Force) {
     if ((Read-Host 'Type DELETE to continue') -cne 'DELETE') { throw 'Nothing was changed.' }
 }
 
-# Only the copy next to this script and copies started by it are closed.
+# An installed copy is removed by its own uninstaller, which calls this script again.
+$uninstaller = Join-Path $PSScriptRoot 'unins000.exe'
+if ($Action -eq 'Remove' -and -not $FromUninstaller -and (Test-Path -LiteralPath $uninstaller)) {
+    Set-Location $env:SystemRoot
+    $p = Start-Process $uninstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+    if ($p.ExitCode -ne 0) { throw 'The kiosk was not removed. Restart the computer and try again.' }
+    Write-Host 'Done. The kiosk was removed.'
+    return
+}
+
+# Only the copy next to this script is closed.
 Get-Process Kiosk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
 Start-Sleep 1
 
@@ -106,7 +117,7 @@ switch ($Action) {
             }
         }
         # Named files only, in case the folder also holds something of yours.
-        foreach ($name in 'Kiosk.exe', 'setup-kiosk.ps1', 'rescue.cmd', 'rescue.ps1') {
+        foreach ($name in 'Kiosk.exe', 'setup-kiosk.cmd', 'setup-kiosk.ps1', 'rescue.cmd', 'rescue.ps1') {
             $path = Join-Path $PSScriptRoot $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
         }

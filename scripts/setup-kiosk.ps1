@@ -3,13 +3,13 @@ Turns a dedicated Windows user into a kiosk user: Kiosk.exe replaces the desktop
 Run as administrator from another account. The kiosk user must be a standard user who has
 signed in at least once and is now signed out.
 
-  .\setup-kiosk.ps1 -User kiosk -Exe "C:\Kiosk\Kiosk.exe"
+  .\setup-kiosk.ps1 -User kiosk
 To undo, run rescue.cmd.
 #>
 #Requires -RunAsAdministrator
 param(
     [Parameter(Mandatory)][string]$User,
-    [string]$Exe = "C:\Kiosk\Kiosk.exe"
+    [string]$Exe = (Join-Path $PSScriptRoot 'Kiosk.exe')
 )
 $ErrorActionPreference = 'Stop'
 
