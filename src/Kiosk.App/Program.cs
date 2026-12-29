@@ -55,13 +55,15 @@ public static class Program
         try { return AppBuilder.Configure<KioskApplication>().UsePlatformDetect().StartWithClassicDesktopLifetime(args); }
         catch (Exception e)
         {
-            File.AppendAllText(Path.Combine(DataDir, "errors.log"), $"{DateTime.Now:s} {e}\n");
+            LogError(e);
             mutex.Dispose();
             // Come back after a crash, but do not loop when startup itself is failing.
             if (uptime.Elapsed > TimeSpan.FromSeconds(30) && (Mode == ScreenMode.Window || Client)) Process.Start(Environment.ProcessPath!, args);
             return 2;
         }
     }
+
+    public static void LogError(Exception e) => File.AppendAllText(Path.Combine(DataDir, "errors.log"), $"{DateTime.Now:s} {e}\n");
 
     public static Store OpenStore() => new(Path.Combine(DatabaseDir, "kiosk.db"));
 

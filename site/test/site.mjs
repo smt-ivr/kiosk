@@ -61,6 +61,6 @@ try {
   assert.equal((await post("computers")).computers.length, 0);
   ws.close();
   console.log("ok: site");
-  if (!process.argv.includes("--quick")) assert.equal(await run("dotnet", ["test", "../tests/Kiosk.Tests", "--filter", "CloudTests"], { KIOSK_SITE: base + "/kiosk" }), 0);
+  if (!process.argv.includes("--quick")) assert.equal(await run("dotnet", ["test", "../tests/Kiosk.Tests", "--filter", "CloudTests|Customer_and_admin_flow"], { KIOSK_SITE: base + "/kiosk" }), 0);
 } catch (e) { console.error(log.slice(-3000)); throw e; }
 finally { process.kill(-server.pid); await new Promise((r) => setTimeout(r, 1500)); rmSync(dir, { recursive: true, force: true }); }

@@ -483,6 +483,7 @@ sealed class AdminView : UserControl
             }
             catch (System.Security.Cryptography.CryptographicException) { info.Text = "הגיבוי אינו ניתן לפתיחה."; }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or System.Text.Json.JsonException) { info.Text = "אין חיבור לאתר. בדקו את האינטרנט."; }
+            catch (Exception e) { Program.LogError(e); info.Text = "הפעולה נכשלה. פרטי התקלה נשמרו בקובץ errors.log."; } // never closes the program
             return false;
         }
         void Reload() => Go(5);
@@ -499,8 +500,8 @@ sealed class AdminView : UserControl
                 var name = (user.Text ?? "").Trim().ToLowerInvariant();
                 if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"^[a-z0-9-]{3,30}\z")) { info.Text = "שם המשתמש: 3 עד 30 אותיות באנגלית וספרות."; return; }
                 if ((password.Text ?? "").Length < CloudCrypto.MinPassword) { info.Text = "הסיסמה קצרה מדי."; return; }
-                var secret = password.Text!;
-                if (await Try("מתחבר...", async () => (await Task.Run(() => CloudClient.Join(c, name, secret, create, computer.Text ?? ""))).Save(_store))) Reload();
+                var (secret, label) = (password.Text!, computer.Text ?? ""); // read here: another thread may not touch the screen
+                if (await Try("מתחבר...", async () => (await Task.Run(() => CloudClient.Join(c, name, secret, create, label))).Save(_store))) Reload();
             }
             card.Children.Add(Ui.Row(Ui.Field("שם משתמש לאתר", user), Ui.Field("סיסמה לאתר", password), Ui.Field("שם המחשב הזה", computer)));
             card.Children.Add(Ui.Row(Ui.Button("פתיחת חשבון חדש", () => Join(true), true), Ui.Button("חיבור לחשבון קיים", () => Join(false))));

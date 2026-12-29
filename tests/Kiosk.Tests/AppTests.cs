@@ -94,6 +94,23 @@ public sealed class AppTests
             Box(w, "RoomPrice").Text = "0.25";
             Shot(w, "7-settings");
             w.Height = 2700; Shot(w, "7b-settings-all"); w.Height = 800;
+            // Connecting to the site: the real one when site/test/site.mjs runs this, otherwise an address where nothing answers.
+            var site = Environment.GetEnvironmentVariable("KIOSK_SITE");
+            new CloudOptions { Url = site ?? "http://127.0.0.1:9/kiosk" }.Save(store);
+            Click(w, "הגדרות");
+            var owner = "ui-" + Guid.NewGuid().ToString("N")[..10];
+            Box(w, "SiteUser").Text = owner; Box(w, "SitePassword").Text = "password1";
+            Click(w, "פתיחת חשבון חדש");
+            WaitFor(w, site == null ? "אין חיבור לאתר" : "מחובר לחשבון " + owner);
+            if (site != null)
+            {
+                Click(w, "גיבוי עכשיו"); WaitFor(w, "הגיבוי נשמר");
+                Click(w, "שחזור מגיבוי..."); WaitFor(w, "שחזור מחליף");
+                w.Height = 2900; Shot(w, "7c-settings-connected"); w.Height = 800;
+                Click(w, "שחזור"); Click(w, "לחצו שוב לאישור"); WaitFor(w, "הנתונים שוחזרו");
+                Click(w, "ניתוק מהאתר"); Click(w, "לחצו שוב לאישור"); WaitFor(w, "שם משתמש לאתר");
+            }
+            new CloudOptions().Save(store);
             Assert.Equal((true, 25L), (KioskOptions.Load(store).Room, KioskOptions.Load(store).RoomPriceAgorot));
             w.Close();
 
@@ -119,6 +136,18 @@ public sealed class AppTests
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         w.UpdateLayout();
         return w.GetVisualDescendants().OfType<T>().ToList();
+    }
+
+    /// <summary>Lets work in the background go on until the text is shown.</summary>
+    private static void WaitFor(Window w, string text)
+    {
+        for (var i = 0; i < 150; i++)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            if (All<TextBlock>(w).Any(t => t.Text?.Contains(text) == true)) return;
+            Thread.Sleep(100);
+        }
+        Assert.Fail("Not shown: " + text);
     }
 
     private static void Click(Window w, string text) =>
