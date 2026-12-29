@@ -32,7 +32,15 @@ public sealed class CoreTests : IDisposable
     public CoreTests() => _store = new Store(_file);
     public void Dispose() { _store.Dispose(); foreach (var s in new[] { "", "-wal", "-shm" }) File.Delete(_file + s); }
 
-    private Session NewSession(long balance) => new(_store, _launcher, _clock, _store.CreateVoucher(balance).Code);
+    private Session NewSession(long balance) => new(_store, _launcher, _clock, NewCustomer(balance).Id);
+
+    private Customer NewCustomer(long balance)
+    {
+        var c = new Customers(_store).Create("ישראל", null, "050" + (++_n).ToString("0000000"), "1234");
+        _store.TopUp(c.Id, balance);
+        return _store.GetCustomer(c.Id)!;
+    }
+    private int _n;
 
     [Fact]
     public void PerMinute_charges_in_advance_and_closes_when_money_ends()
@@ -75,7 +83,7 @@ public sealed class CoreTests : IDisposable
     }
 
     [Fact]
-    public void Free_app_needs_no_code_and_paid_app_does()
+    public void Free_app_needs_no_account_and_paid_app_does()
     {
         var s = new Session(_store, _launcher, _clock, null);
         Assert.Throws<InsufficientFundsException>(() => s.Launch(Timed));
@@ -83,21 +91,73 @@ public sealed class CoreTests : IDisposable
     }
 
     [Fact]
-    public void Disabled_code_cannot_pay()
+    public void Blocked_customer_cannot_pay()
     {
-        var s = NewSession(100); _store.SetVoucherActive(s.Code!, false);
+        var s = NewSession(100); _store.SetCustomerActive(s.CustomerId!.Value, false);
         Assert.Equal(0, s.Balance);
         Assert.Throws<InsufficientFundsException>(() => s.Launch(Fixed));
     }
 
     [Fact]
-    public void Topup_and_ledger_match_balance()
+    public void Coupon_moves_to_the_account_once()
     {
-        var v = _store.CreateVoucher(500); _store.TopUp(v.Code, 250); _store.Charge(v.Code, 100, "x");
-        Assert.Equal(650, _store.FindVoucher(v.Code)!.BalanceAgorot);
-        Assert.Equal(650, _store.GetLedger().Sum(l => l.AmountAgorot));
-        Assert.Throws<KeyNotFoundException>(() => _store.TopUp("nope", 5));
+        var a = NewCustomer(100); var b = NewCustomer(100);
+        var v = _store.CreateVoucher(500);
         Assert.Matches("^[0-9]{10}$", v.Code);
+        Assert.Equal(500, _store.Redeem(a.Id, v.Code));
+        Assert.Null(_store.Redeem(a.Id, v.Code)); Assert.Null(_store.Redeem(b.Id, v.Code)); Assert.Null(_store.Redeem(b.Id, "nope"));
+        _store.Charge(a.Id, 150, "x");
+        Assert.Equal(450, _store.GetCustomer(a.Id)!.BalanceAgorot);
+        Assert.Equal(450, _store.GetLedger(customer: a.Id).Sum(l => l.AmountAgorot));
+        Assert.Equal(100, _store.GetCustomer(b.Id)!.BalanceAgorot);
+        var blocked = _store.CreateVoucher(500); _store.SetVoucherActive(blocked.Code, false);
+        Assert.Null(_store.Redeem(b.Id, blocked.Code));
+    }
+
+    [Fact]
+    public void Sign_in_follows_the_chosen_mode()
+    {
+        var all = new Customers(_store);
+        var c = all.Create("א", "123456782", "050-1234567", "1234");
+        Assert.Equal(c.Id, all.SignIn("123456782", "1234")!.Id);
+        Assert.Equal(c.Id, all.SignIn("+972501234567", "1234")!.Id);
+        Assert.Null(all.SignIn("0501234567", "12345"));
+        Assert.Throws<DuplicateCustomerException>(() => all.Create("ב", null, "0501234567", "1234"));
+        Assert.Throws<ArgumentException>(() => all.Create("ב", "123456789", null, "1234"));
+        Assert.Throws<ArgumentException>(() => all.Create("ב", null, "0501112222", "123"));
+        all.Mode = LoginMode.Phone;
+        Assert.Null(all.SignIn("123456782", "1234")); Assert.NotNull(all.SignIn("0501234567", "1234"));
+        Assert.Throws<ArgumentException>(() => all.Create("ב", "000000018", null, "1234"));
+        all.Mode = LoginMode.NationalId;
+        Assert.Null(all.SignIn("0501234567", "1234"));
+        Assert.Null(all.Create("ב", "000000018", "0509999999", "1234").Phone);
+        all.SetPassword(c.Id, "9999"); Assert.NotNull(all.SignIn("123456782", "9999"));
+        _store.SetCustomerActive(c.Id, false); Assert.Null(all.SignIn("123456782", "9999"));
+    }
+
+    [Fact]
+    public void Data_of_older_versions_opens()
+    {
+        var old = _file + ".old";
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={old};Pooling=False"))
+        {
+            db.Open();
+            using var c = db.CreateCommand();
+            c.CommandText = """
+                CREATE TABLE vouchers(code TEXT PRIMARY KEY, balance INTEGER NOT NULL, created TEXT NOT NULL, active INTEGER NOT NULL);
+                CREATE TABLE ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, code TEXT NOT NULL, kind TEXT NOT NULL, amount INTEGER NOT NULL, note TEXT NOT NULL);
+                INSERT INTO vouchers VALUES('0123456789', 700, '2026-12-29T20:00:00.0000000Z', 1);
+                INSERT INTO ledger(at,code,kind,amount,note) VALUES('2026-12-29T20:00:00.0000000Z','0123456789','load',700,'');
+                """;
+            c.ExecuteNonQuery();
+        }
+        using (var s = new Store(old))
+        {
+            Assert.Single(s.GetLedger());
+            Assert.Equal(700, s.Redeem(new Customers(s).Create("א", null, "0501234567", "1234").Id, "0123456789"));
+        }
+        using (new Store(old)) { }
+        foreach (var x in new[] { "", "-wal", "-shm" }) File.Delete(old + x);
     }
 
     [Fact]

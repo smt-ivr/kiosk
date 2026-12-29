@@ -33,7 +33,7 @@ public static class Program
         Directory.CreateDirectory(DataDir);
         var mutex = new Mutex(false, "Local\\KioskApp");
         // After a restart by the program itself, the previous copy may need a moment to close.
-        try { if (!mutex.WaitOne(TimeSpan.FromSeconds(args.Contains("--ready") ? 15 : 0))) return 1; }
+        try { if (!mutex.WaitOne(TimeSpan.FromSeconds(args.Contains("--ready") || args.Contains("--reopened") ? 15 : 0))) return 1; }
         catch (AbandonedMutexException) { }
         var uptime = Stopwatch.StartNew();
         try { return AppBuilder.Configure<KioskApplication>().UsePlatformDetect().StartWithClassicDesktopLifetime(args); }

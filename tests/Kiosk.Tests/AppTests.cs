@@ -53,27 +53,45 @@ public sealed class AppTests
             Click(w, "חזרה לקיוסק");
 
             Click(w, "עורך מסמכים");
-            Assert.Contains(All<TextBlock>(w), t => t.Text!.Contains("יש להזין קוד"));
-            All<TextBox>(w).First(t => t.Name == "Code").Text = code;
-            Click(w, "כניסה");
+            Assert.Contains(All<TextBlock>(w), t => t.Text!.Contains("יש להיכנס לחשבון"));
             Shot(w, "4-home");
+            Click(w, "פתיחת חשבון");
+            Box(w, "NewName").Text = "ישראל ישראלי"; Box(w, "NewPhone").Text = "0501234567";
+            Box(w, "NewPassword").Text = Box(w, "NewPassword2").Text = "1234";
+            Shot(w, "4b-signup");
+            Click(w, "פתיחת חשבון");
+            Click(w, "אזור אישי");
+            Box(w, "Coupon").Text = code;
+            Click(w, "מימוש");
+            Shot(w, "4c-personal");
+            Assert.Equal(100, Assert.Single(store.SearchCustomers("0501")).BalanceAgorot);
+            Click(w, "חזרה לתוכנות"); Click(w, "יציאה");
+            Box(w, "Login").Text = "050-1234567"; Box(w, "LoginPassword").Text = "0000"; Click(w, "כניסה");
+            Assert.Contains(All<TextBlock>(w), t => t.Text!.Contains("אינם נכונים"));
+            Box(w, "LoginPassword").Text = "1234"; Click(w, "כניסה");
             Click(w, "עורך מסמכים");
-            Assert.Equal(50, store.FindVoucher(code)!.BalanceAgorot);
+            Assert.Equal(50, store.SearchCustomers("")[0].BalanceAgorot);
             Shot(w, "5-running");
             clock.Advance(61); w.OnTick();
             clock.Advance(61); w.OnTick();
             Assert.True(launcher.Killed);
             Assert.Contains(All<TextBlock>(w), t => t.Text!.Contains("היתרה הסתיימה"));
             clock.Advance(200); w.OnTick();
-            Assert.Contains(All<TextBox>(w), t => t.Name == "Code"); // logged out when idle
+            Assert.Contains(All<TextBox>(w), t => t.Name == "Login"); // logged out when idle
             w.ShowAdmin(); Shot(w, null);
-            All<TabControl>(w)[0].SelectedIndex = 2;
+            All<TabControl>(w)[0].SelectedIndex = 2; Shot(w, null);
+            Click(w, "פתיחה"); Box(w, "Load").Text = "20"; Click(w, "טעינה");
+            Assert.Equal(2000, store.SearchCustomers("")[0].BalanceAgorot);
+            Shot(w, "6b-customer");
+            All<TabControl>(w)[0].SelectedIndex = 3;
             Shot(w, "6-report");
-            w.Content = new AdminView(w, store, new AdminPassword(store), () => { }, () => { }, () => "", _ => Task.FromResult(""), () => Task.FromResult("")) { Tab = 3 };
+            w.Content = new AdminView(w, store, new AdminPassword(store), false, () => { }, () => { }, () => "", _ => Task.FromResult(""), () => Task.FromResult("")) { Tab = 4 };
             Shot(w, "7-settings");
             w.Close();
         }, CancellationToken.None);
     }
+
+    private static TextBox Box(Window w, string name) => All<TextBox>(w).First(t => t.Name == name);
 
     private static List<T> All<T>(Window w) where T : Control
     {
@@ -90,6 +108,16 @@ public sealed class AppTests
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         var frame = w.CaptureRenderedFrame();
         if (name != null && Environment.GetEnvironmentVariable("KIOSK_SHOTS") is { Length: > 0 } dir) frame!.Save(Path.Combine(dir, name + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+    }
+
+    [Fact]
+    public void Update_needs_an_installer_with_a_known_hash()
+    {
+        string Json(string extra, string host = "github.com") => $$"""{"tag_name":"v9.1.0","assets":[{"name":"Kiosk-Setup.exe","browser_download_url":"https://{{host}}/smt-ivr/kiosk/releases/download/v9.1.0/Kiosk-Setup.exe"{{extra}}}]}""";
+        Assert.Equal(new Version(9, 1, 0), Updater.Parse(Json(",\"digest\":\"sha256:ab\""))!.Version);
+        Assert.Null(Updater.Parse(Json("")));
+        Assert.Null(Updater.Parse(Json(",\"digest\":\"sha256:ab\"", "example.com")));
+        Assert.Null(Updater.Parse("""{"tag_name":"v9.1.0","assets":[]}"""));
     }
 
     [Theory]

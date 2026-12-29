@@ -22,16 +22,18 @@ OutputBaseFilename=Kiosk-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=no
 UninstallDisplayIcon={app}\Kiosk.exe
 
 [Languages]
 Name: "he"; MessagesFile: "compiler:Languages\Hebrew.isl"
 
 [Messages]
-ConfirmUninstall=להסיר את הקיוסק לגמרי?%n%nיימחקו התוכנה, כל הקודים והיתרות, הדוחות והגדרות הנעילה, אצל כל המשתמשים במחשב. משתמש Windows שהקיוסק יצר יימחק עם כל הקבצים שבו. אי אפשר לשחזר אותם.
+ConfirmUninstall=להסיר את הקיוסק לגמרי?%n%nיימחקו התוכנה, כל הלקוחות, היתרות והקופונים, הדוחות והגדרות הנעילה, אצל כל המשתמשים במחשב. משתמש Windows שהקיוסק יצר יימחק עם כל הקבצים שבו. אי אפשר לשחזר אותם.
 
 [Files]
 Source: "..\out\*"; DestDir: "{app}"
+Source: "stop-kiosk.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\קיוסק"; Filename: "{app}\Kiosk.exe"
@@ -41,17 +43,42 @@ Name: "{group}\הסרת הקיוסק"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\Kiosk.exe"; Description: "פתיחת הקיוסק (בלי נעילה)"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; After an update started from inside the program
+Filename: "{app}\Kiosk.exe"; Parameters: "{code:ReopenParameters}"; Check: MustReopen; Flags: nowait runasoriginaluser
 
 [Code]
-procedure CurUninstallStepChanged(Step: TUninstallStep);
+function PowerShell(Parameters: String): Boolean;
 var
   Code: Integer;
 begin
+  Result := Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -File ' + Parameters,
+    ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function MustReopen: Boolean;
+begin
+  Result := ExpandConstant('{param:REOPEN|}') <> '';
+end;
+
+function ReopenParameters(Param: String): String;
+begin
+  if ExpandConstant('{param:REOPEN|}') = 'kiosk' then Result := '--kiosk --reopened' else Result := '--reopened';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  ExtractTemporaryFile('stop-kiosk.ps1');
+  if PowerShell('"' + ExpandConstant('{tmp}\stop-kiosk.ps1') + '" -Exe "' + ExpandConstant('{app}\Kiosk.exe') + '"') then
+    Result := ''
+  else
+    Result := 'לא ניתן לסגור את הקיוסק הפועל. הפעילו מחדש את המחשב ונסו שוב.';
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
   if Step <> usUninstall then Exit;
   // Desktops are restored before anything is deleted. If that fails, the program must stay.
-  if not Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\rescue.ps1') + '" -Action Remove -Force -FromUninstaller',
-    ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  if not PowerShell('"' + ExpandConstant('{app}\rescue.ps1') + '" -Action Remove -Force -FromUninstaller') then
   begin
     SuppressibleMsgBox('ההסרה לא הושלמה. הפעילו מחדש את המחשב ונסו שוב.', mbError, MB_OK, IDOK);
     Abort;

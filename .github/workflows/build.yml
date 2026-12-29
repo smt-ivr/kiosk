@@ -45,4 +45,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME dist/Kiosk-Setup.exe --title $env:GITHUB_REF_NAME --generate-notes
+        run: |
+          # The release may already exist, when the tag was made on the GitHub releases page.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE) { gh release create $env:GITHUB_REF_NAME dist/Kiosk-Setup.exe --title $env:GITHUB_REF_NAME --generate-notes }
+          else { gh release upload $env:GITHUB_REF_NAME dist/Kiosk-Setup.exe --clobber }

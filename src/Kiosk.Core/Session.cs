@@ -7,14 +7,14 @@ public interface IAppLauncher { IRunningApp Launch(KioskApp app); }
 /// One customer's use of the kiosk. Minutes are charged in advance: the first on launch,
 /// the next when the paid minute ends. Call <see cref="Tick"/> about once a second.
 /// </summary>
-public sealed class Session(Store store, IAppLauncher launcher, TimeProvider clock, string? code)
+public sealed class Session(Store store, IAppLauncher launcher, TimeProvider clock, long? customer)
 {
     private IRunningApp? _running;
     private long _paidUntil; // monotonic timestamp, so changing the system clock has no effect
 
-    public string? Code => code;
+    public long? CustomerId => customer;
     public KioskApp? Current { get; private set; }
-    public long Balance => code == null ? 0 : store.FindVoucher(code) is { Active: true } v ? v.BalanceAgorot : 0;
+    public long Balance => customer == null ? 0 : store.GetCustomer(customer.Value) is { Active: true } v ? v.BalanceAgorot : 0;
 
     /// <summary>Raised when the app is over; true means that it was closed because the balance ran out.</summary>
     public event Action<bool>? AppEnded;
@@ -36,13 +36,13 @@ public sealed class Session(Store store, IAppLauncher launcher, TimeProvider clo
         var price = app.Pricing == PricingMode.Free ? 0 : app.PriceAgorot;
         if (price > 0)
         {
-            if (code == null) throw new InsufficientFundsException();
-            store.Charge(code, price, app.Name);
+            if (customer == null) throw new InsufficientFundsException();
+            store.Charge(customer.Value, price, app.Name);
         }
         try { _running = launcher.Launch(app); }
         catch
         {
-            if (price > 0) store.Refund(code!, price, app.Name);
+            if (price > 0) store.Refund(customer!.Value, price, app.Name);
             throw;
         }
         Current = app;
@@ -56,7 +56,7 @@ public sealed class Session(Store store, IAppLauncher launcher, TimeProvider clo
         if (Current.Pricing != PricingMode.PerMinute || clock.GetTimestamp() < _paidUntil) return;
         try
         {
-            store.Charge(code!, Current.PriceAgorot, Current.Name);
+            store.Charge(customer!.Value, Current.PriceAgorot, Current.Name);
             // A long gap (sleep, hang) is charged as one minute, never in arrears.
             _paidUntil = Math.Max(_paidUntil, clock.GetTimestamp() - clock.TimestampFrequency) + clock.TimestampFrequency * 60;
         }

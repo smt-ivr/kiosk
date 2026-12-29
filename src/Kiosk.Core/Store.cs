@@ -23,7 +23,13 @@ public sealed class Store : IDisposable
                 created TEXT NOT NULL, active INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, code TEXT NOT NULL,
                 kind TEXT NOT NULL, amount INTEGER NOT NULL, note TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, national_id TEXT UNIQUE,
+                phone TEXT UNIQUE, password TEXT NOT NULL, balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0),
+                active INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL);
             """);
+        // Databases of versions before 0.4 have no customers.
+        if (Query("SELECT COUNT(*) FROM pragma_table_info('ledger') WHERE name='customer'", r => r.GetInt64(0))[0] == 0)
+            Exec("ALTER TABLE ledger ADD COLUMN customer INTEGER");
     }
 
     private SqliteCommand Cmd(string sql, params (string, object)[] args)
@@ -90,7 +96,7 @@ public sealed class Store : IDisposable
 
     public void DeleteApp(long id) => Exec("DELETE FROM apps WHERE id=$i", ("$i", id));
 
-    // ---- vouchers ----
+    // ---- coupons ----
     public Voucher CreateVoucher(long agorot)
     {
         if (agorot <= 0) throw new ArgumentException("Amount must be positive");
@@ -103,7 +109,7 @@ public sealed class Store : IDisposable
         InTransaction(() =>
         {
             Exec("INSERT INTO vouchers VALUES($c,$b,$t,1)", ("$c", code), ("$b", agorot), ("$t", Now()));
-            Log(code, "load", agorot, "");
+            Log(code, "issue", agorot, "");
         });
         return FindVoucher(code)!;
     }
@@ -119,47 +125,94 @@ public sealed class Store : IDisposable
     public void SetVoucherActive(string code, bool active) =>
         Exec("UPDATE vouchers SET active=$a WHERE code=$c", ("$a", active), ("$c", code));
 
-    public void TopUp(string code, long agorot, string note = "")
+    // ---- customers ----
+    private const string CustomerColumns = "SELECT id,name,national_id,phone,balance,active FROM customers ";
+
+    private static Customer MapCustomer(SqliteDataReader r) => new(r.GetInt64(0), r.GetString(1),
+        r.IsDBNull(2) ? null : r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.GetInt64(4), r.GetBoolean(5));
+
+    internal Customer AddCustomer(string name, string? nationalId, string? phone, string passwordHash)
+    {
+        try
+        {
+            return GetCustomer(Query("INSERT INTO customers(name,national_id,phone,password,created) VALUES($n,$i,$p,$h,$t) RETURNING id", r => r.GetInt64(0),
+                ("$n", name), ("$i", (object?)nationalId ?? DBNull.Value), ("$p", (object?)phone ?? DBNull.Value), ("$h", passwordHash), ("$t", Now()))[0])!;
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode == 19) { throw new DuplicateCustomerException(); }
+    }
+
+    public Customer? GetCustomer(long id) => Query(CustomerColumns + "WHERE id=$i", MapCustomer, ("$i", id)).FirstOrDefault();
+
+    internal List<Customer> FindCustomers(string? nationalId, string? phone) => Query(CustomerColumns + "WHERE national_id=$n OR phone=$p", MapCustomer,
+        ("$n", (object?)nationalId ?? DBNull.Value), ("$p", (object?)phone ?? DBNull.Value));
+
+    /// <summary>Customers whose name, identity number or phone contains the text.</summary>
+    public List<Customer> SearchCustomers(string text, int limit = 100) => Query(CustomerColumns +
+        "WHERE instr(name,$t)>0 OR instr(COALESCE(national_id,''),$t)>0 OR instr(COALESCE(phone,''),$t)>0 ORDER BY name LIMIT $l", MapCustomer, ("$t", text), ("$l", limit));
+
+    internal string? GetPasswordHash(long id) => Query("SELECT password FROM customers WHERE id=$i", r => r.GetString(0), ("$i", id)).FirstOrDefault();
+    internal void SetPasswordHash(long id, string hash) => Exec("UPDATE customers SET password=$h WHERE id=$i", ("$h", hash), ("$i", id));
+    public void SetCustomerActive(long id, bool active) => Exec("UPDATE customers SET active=$a WHERE id=$i", ("$a", active), ("$i", id));
+
+    /// <summary>Deletes the personal details. Past amounts stay in the report without them.</summary>
+    public void DeleteCustomer(long id) => Exec("DELETE FROM customers WHERE id=$i", ("$i", id));
+
+    public void TopUp(long customer, long agorot, string note = "")
     {
         if (agorot <= 0) throw new ArgumentException("Amount must be positive");
+        InTransaction(() => AddBalance(customer, agorot, "load", "", note));
+    }
+
+    /// <summary>Moves the coupon's value to the account; null when the coupon is unknown, blocked or used.</summary>
+    public long? Redeem(long customer, string code)
+    {
+        long? value = null;
         InTransaction(() =>
         {
-            if (Exec("UPDATE vouchers SET balance=balance+$a WHERE code=$c", ("$a", agorot), ("$c", code)) == 0)
-                throw new KeyNotFoundException("Unknown code");
-            Log(code, "load", agorot, note);
+            if (FindVoucher(code) is not { Active: true, BalanceAgorot: > 0 } v) return;
+            Exec("UPDATE vouchers SET balance=0, active=0 WHERE code=$c", ("$c", code));
+            AddBalance(customer, v.BalanceAgorot, "coupon", code, "");
+            value = v.BalanceAgorot;
         });
+        return value;
+    }
+
+    private void AddBalance(long customer, long agorot, string kind, string code, string note)
+    {
+        if (Exec("UPDATE customers SET balance=balance+$a WHERE id=$c", ("$a", agorot), ("$c", customer)) == 0)
+            throw new KeyNotFoundException("Unknown customer");
+        Log(code, kind, agorot, note, customer);
     }
 
     /// <summary>Charges the full amount or nothing at all.</summary>
-    public void Charge(string code, long agorot, string note)
+    public void Charge(long customer, long agorot, string note)
     {
         if (agorot <= 0) throw new ArgumentException("Amount must be positive");
         InTransaction(() =>
         {
-            if (Exec("UPDATE vouchers SET balance=balance-$a WHERE code=$c AND active=1 AND balance>=$a", ("$a", agorot), ("$c", code)) == 0)
+            if (Exec("UPDATE customers SET balance=balance-$a WHERE id=$c AND active=1 AND balance>=$a", ("$a", agorot), ("$c", customer)) == 0)
                 throw new InsufficientFundsException();
-            Log(code, "charge", -agorot, note);
+            Log("", "charge", -agorot, note, customer);
         });
     }
 
     /// <summary>Returns a charge, for example when the application failed to start.</summary>
-    public void Refund(string code, long agorot, string note) => InTransaction(() =>
-    {
-        Exec("UPDATE vouchers SET balance=balance+$a WHERE code=$c", ("$a", agorot), ("$c", code));
-        Log(code, "refund", agorot, note);
-    });
+    public void Refund(long customer, long agorot, string note) => InTransaction(() => AddBalance(customer, agorot, "refund", "", note));
 
-    public List<LedgerEntry> GetLedger(int limit = 200) =>
-        Query("SELECT at,code,kind,amount,note FROM ledger ORDER BY id DESC LIMIT $l",
-            r => new LedgerEntry(Date(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4)), ("$l", limit));
+    // ---- ledger ----
+    public List<LedgerEntry> GetLedger(int limit = 200, long? customer = null) =>
+        Query("SELECT at,customer,code,kind,amount,note FROM ledger" + (customer == null ? "" : " WHERE customer=$c") + " ORDER BY id DESC LIMIT $l",
+            r => new LedgerEntry(Date(r.GetString(0)), r.IsDBNull(1) ? null : r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetInt64(4), r.GetString(5)),
+            ("$l", limit), ("$c", customer ?? 0));
 
     /// <summary>Net usage revenue (charges minus refunds) since the given time.</summary>
     public long RevenueSince(DateTime utc) =>
         Query("SELECT COALESCE(-SUM(amount),0) FROM ledger WHERE kind IN ('charge','refund') AND at>=$t",
             r => r.GetInt64(0), ("$t", utc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)))[0];
 
-    private void Log(string code, string kind, long amount, string note) =>
-        Exec("INSERT INTO ledger(at,code,kind,amount,note) VALUES($t,$c,$k,$a,$n)", ("$t", Now()), ("$c", code), ("$k", kind), ("$a", amount), ("$n", note));
+    private void Log(string code, string kind, long amount, string note, long? customer = null) =>
+        Exec("INSERT INTO ledger(at,code,kind,amount,note,customer) VALUES($t,$c,$k,$a,$n,$u)", ("$t", Now()), ("$c", code), ("$k", kind),
+            ("$a", amount), ("$n", note), ("$u", (object?)customer ?? DBNull.Value));
 
     private void InTransaction(Action body)
     {

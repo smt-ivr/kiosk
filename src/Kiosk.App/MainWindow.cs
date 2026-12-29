@@ -23,12 +23,15 @@ public sealed class MainWindow : Window
     private SessionBar? _bar;
     private long _lastInput;
     private bool _exitAllowed;
-    private TextBox? _codeBox;
+    private readonly Customers _customers;
+    private Func<bool>? _typing; // whether someone is in the middle of signing in
+    private Control? _home;
 
     public MainWindow(Store store, IAppLauncher launcher, TimeProvider clock, bool locked)
     {
         (_store, _launcher, _clock, _locked) = (store, launcher, clock, locked);
         _password = new AdminPassword(store);
+        _customers = new Customers(store);
         _codeLimiter = new AttemptLimiter(clock);
         _adminLimiter = new AttemptLimiter(clock);
         Title = "קיוסק";
@@ -52,9 +55,9 @@ public sealed class MainWindow : Window
         if (_password.IsSet) ShowHome(); else ShowFirstRun();
     }
 
-    private Session NewSession(string? code)
+    private Session NewSession(long? customer)
     {
-        var s = new Session(_store, _launcher, _clock, code);
+        var s = new Session(_store, _launcher, _clock, customer);
         s.AppEnded += OnAppEnded;
         return s;
     }
@@ -63,9 +66,9 @@ public sealed class MainWindow : Window
     {
         _session.Tick();
         if (_session.Current != null) { _bar?.Refresh(); return; }
-        // Show changes that the owner makes from another account, without erasing a code that is being typed.
-        if (_store.ChangedElsewhere() && Content is DockPanel && string.IsNullOrEmpty(_codeBox?.Text)) ShowHome();
-        if (_password.IsSet && _clock.GetElapsedTime(_lastInput) > IdleLimit && (_session.Code != null || Content is AdminView)) Logout();
+        // Show changes that the owner makes from another account, without erasing what a customer is typing.
+        if (_store.ChangedElsewhere() && Content == _home && _home != null && _typing?.Invoke() != true) ShowHome();
+        if (_password.IsSet && _clock.GetElapsedTime(_lastInput) > IdleLimit && (_session.CustomerId != null || Content != _home || _typing?.Invoke() == true)) Logout();
     }
 
     private void Logout()
@@ -99,27 +102,34 @@ public sealed class MainWindow : Window
         Topmost = _locked;
         var error = Ui.Text(message, 18, color: Ui.Danger);
         Control account;
-        if (_session.Code == null)
+        _typing = null;
+        if (_session.CustomerId is { } id && _store.GetCustomer(id) is { } c)
+            account = Ui.Row(Ui.Text($"{c.Name}   |   יתרה: {Ui.Money(_session.Balance)}", 20, true),
+                Ui.Button("אזור אישי", () => ShowPersonalArea(), true), Ui.Button("יציאה", Logout));
+        else
         {
-            var code = new TextBox { PlaceholderText = "קוד בן 10 ספרות", Width = 240, MaxLength = 10, FontSize = 18, Name = "Code" };
-            _codeBox = code;
+            var login = new TextBox { PlaceholderText = CustomerPages.LoginHint(_customers.Mode), Width = 210, MaxLength = 16, Name = "Login" };
+            var password = CustomerPages.Password("סיסמה");
+            (password.Width, password.Name) = (150, "LoginPassword");
             void Login()
             {
                 if (_codeLimiter.IsLocked) { error.Text = "יותר מדי ניסיונות. נסו שוב בעוד דקה."; return; }
-                if (_store.FindVoucher((code.Text ?? "").Trim()) is not { Active: true } v)
+                if (_customers.SignIn(login.Text ?? "", password.Text ?? "") is not { } found)
                 {
                     _codeLimiter.Failed();
-                    error.Text = "הקוד אינו תקין.";
+                    error.Text = "הפרטים אינם נכונים.";
                     return;
                 }
                 _codeLimiter.Succeeded();
-                _session = NewSession(v.Code);
-                ShowHome();
+                SignedIn(found);
             }
-            code.KeyDown += (_, e) => { if (e.Key == Key.Enter) Login(); };
-            account = Ui.Row(code, Ui.Button("כניסה", Login, true));
+            login.KeyDown += (_, e) => { if (e.Key == Key.Enter) password.Focus(); };
+            password.KeyDown += (_, e) => { if (e.Key == Key.Enter) Login(); };
+            var row = Ui.Row(login, password, Ui.Button("כניסה", Login, true));
+            if (_customers.SelfSignUp) row.Children.Add(Ui.Button("פתיחת חשבון", () => Content = Centered(CustomerPages.SignUp(_customers, SignedIn, () => ShowHome()))));
+            _typing = () => !string.IsNullOrEmpty(login.Text) || !string.IsNullOrEmpty(password.Text);
+            account = row;
         }
-        else (_codeBox, account) = (null, Ui.Row(Ui.Text("יתרה: " + Ui.Money(_session.Balance), 22, true), Ui.Button("יציאה", Logout)));
 
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(account, Dock.Right);
@@ -135,8 +145,17 @@ public sealed class MainWindow : Window
         var root = new DockPanel { Margin = new Thickness(40, 28) };
         DockPanel.SetDock(header, Dock.Top); DockPanel.SetDock(error, Dock.Top); DockPanel.SetDock(admin, Dock.Bottom);
         root.Children.AddRange([header, error, admin, new ScrollViewer { Content = tiles, Margin = new Thickness(0, 16) }]);
-        Content = root;
+        Content = _home = root;
     }
+
+    private void SignedIn(Customer c)
+    {
+        _session = NewSession(c.Id);
+        ShowHome();
+    }
+
+    private void ShowPersonalArea(string message = "") => Content =
+        CustomerPages.PersonalArea(_store, _customers, _codeLimiter, _session.CustomerId!.Value, () => ShowHome(), message, ShowPersonalArea);
 
     private Button Tile(KioskApp app)
     {
@@ -162,7 +181,7 @@ public sealed class MainWindow : Window
 
     internal void Launch(KioskApp app)
     {
-        if (app.Pricing != PricingMode.Free && _session.Code == null) { ShowHome("כדי לפתוח תוכנה בתשלום יש להזין קוד."); return; }
+        if (app.Pricing != PricingMode.Free && _session.CustomerId == null) { ShowHome("כדי לפתוח תוכנה בתשלום יש להיכנס לחשבון."); return; }
         try { _session.Launch(app); }
         catch (InsufficientFundsException) { ShowHome("היתרה אינה מספיקה לפתיחת התוכנה."); return; }
         catch (Exception) { ShowHome("התוכנה לא נפתחה, והתשלום הוחזר. נא לפנות למפעיל."); return; }
@@ -208,7 +227,7 @@ public sealed class MainWindow : Window
     internal void ShowAdmin()
     {
         _session = NewSession(null);
-        Content = new AdminView(this, _store, _password, Logout, Exit, File.Exists(Uninstaller) ? Uninstall : null,
+        Content = new AdminView(this, _store, _password, _locked, Logout, Exit, File.Exists(Uninstaller) ? Uninstall : null,
             !_locked && OperatingSystem.IsWindows() && File.Exists(SetupScript) ? CreateKioskUser : null, Unlock);
     }
 
@@ -314,7 +333,7 @@ sealed class SessionBar : Window
     {
         var left = _session.TimeLeft;
         _status.Text = left is { } t ? $"זמן שנותר: {(int)t.TotalMinutes}:{t.Seconds:00}   יתרה: {Ui.Money(_session.Balance)}"
-            : _session.Code == null ? _session.Current?.Name ?? "" : "יתרה: " + Ui.Money(_session.Balance);
+            : _session.CustomerId == null ? _session.Current?.Name ?? "" : "יתרה: " + Ui.Money(_session.Balance);
         var ending = left < TimeSpan.FromMinutes(2);
         if (ending) _status.Text += "   נא לשמור!";
         Background = ending ? Ui.Danger : Ui.Ink;

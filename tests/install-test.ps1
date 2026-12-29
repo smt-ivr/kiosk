@@ -43,7 +43,13 @@ Check 'other users cannot read' ($acl -notmatch 'BUILTIN\\Users|Everyone|Authent
 $app = Start-Process "$dir\Kiosk.exe" -PassThru
 Start-Sleep 8
 Check 'owner manages the shared data' (-not $app.HasExited -and (Test-Path "$shared\kiosk.db-shm"))
-Stop-Process -Id $app.Id
+# Update over a running copy, the way the program starts it.
+$p = Start-Process dist\Kiosk-Setup.exe '/SILENT /SUPPRESSMSGBOXES /NORESTART /REOPEN=window' -PassThru -Wait
+Start-Sleep 8
+$again = @(Get-Process Kiosk -ErrorAction SilentlyContinue)
+Check 'update replaces the running copy and reopens it' ($p.ExitCode -eq 0 -and $app.HasExited -and $again.Count -eq 1)
+Check 'data kept by the update' (Test-Path "$shared\kiosk.db")
+Stop-Process -Id $again[0].Id
 Check 'user is standard' (-not (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID.Value -eq $sid }))
 $s = Read-Settings
 Check 'kiosk replaces the desktop' ($s -match 'Kiosk\.exe" --kiosk')
