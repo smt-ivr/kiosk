@@ -88,7 +88,7 @@ public sealed class AppTests
             Click(w, "דוח"); Shot(w, "6c-report");
             w.Content = new AdminView(w, store, new AdminActions(() => { }, () => { })
             {
-                Uninstall = () => "", CreateUser = (_, _) => Task.FromResult(""), Unlock = () => Task.FromResult(""), LockHere = () => { }, ApplySites = _ => Task.FromResult(""), CanUpdate = true,
+                Uninstall = () => "", CreateUser = (_, _) => Task.FromResult(""), Unlock = () => Task.FromResult(""), LockHere = _ => Task.FromResult(""), ApplySites = _ => Task.FromResult(""), CanUpdate = true,
             }, 5);
             All<ComboBox>(w).First(x => x.Name == "Kind").SelectedIndex = 1;
             Box(w, "RoomPrice").Text = "0.25";

@@ -390,7 +390,7 @@ public sealed class MainWindow : Window
             Uninstall = File.Exists(Uninstaller) ? Uninstall : null,
             CreateUser = installed && !Locked ? CreateKioskUser : null,
             Unlock = installed && !Locked ? () => RunElevated("rescue.ps1", "-Action Desktop") : null,
-            LockHere = OperatingSystem.IsWindows() && !Locked ? LockHere : null,
+            LockHere = installed && !Locked ? LockHere : null,
             ApplySites = installed && !Locked ? s => RunElevated("web-policy.ps1", $"-Sites \"{s}\"") : null,
             CanUpdate = OperatingSystem.IsWindows() && !Locked,
         }, page);
@@ -406,11 +406,29 @@ public sealed class MainWindow : Window
     private static string Script(string name) => Path.Combine(AppContext.BaseDirectory, name);
     private static string Uninstaller => Script("unins000.exe");
 
-    /// <summary>Restarts this program as a locked screen in the current Windows account. Nothing in Windows changes.</summary>
-    private void LockHere()
+    /// <summary>
+    /// Locks this Windows account: lock-here.ps1 turns off Task Manager and guards the screen as administrator, and then
+    /// this program starts again as the locked screen. Returns an error.
+    /// </summary>
+    private async Task<string> LockHere(bool room)
     {
-        Process.Start(Environment.ProcessPath!, ["--kiosk", "--reopened"]);
+        if (!OperatingSystem.IsWindows()) return "";
+        var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+        const string refused = "הנעילה לא התחילה. נדרש אישור של מנהל Windows.";
+        try
+        {
+            using var p = Process.Start(Elevated("lock-here.ps1", $"-Sid {sid}"))!;
+            // It goes on running for as long as the screen is locked.
+            for (var i = 0; !Protection.Ready; i++)
+            {
+                if (i == 120 || p.HasExited) return refused;
+                await Task.Delay(250);
+            }
+        }
+        catch (System.ComponentModel.Win32Exception) { return refused; }
+        Process.Start(Environment.ProcessPath!, [room ? "--room" : "--kiosk", "--reopened"]);
         Close();
+        return "";
     }
 
     /// <summary>Opens the Windows uninstaller, which asks for confirmation, closes this program and deletes everything. Returns an error or "".</summary>
@@ -444,16 +462,18 @@ public sealed class MainWindow : Window
         return "";
     }
 
+    private static ProcessStartInfo Elevated(string script, string arguments) => new()
+    {
+        FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+        Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{Script(script)}\" {arguments}",
+        UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden,
+    };
+
     private static async Task<string> RunElevated(string script, string arguments)
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{Script(script)}\" {arguments}",
-                UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden,
-            })!;
+            using var p = Process.Start(Elevated(script, arguments))!;
             await p.WaitForExitAsync();
             return p.ExitCode == 0 ? "" : p.ExitCode == 5 ? "עדיין אין משתמש קיוסק נעול. קודם לוחצים על \"יצירה ונעילה\"." : "הפעולה נכשלה. ודאו שמשתמש הקיוסק אינו מנהל ואינו מחובר כעת.";
         }

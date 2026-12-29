@@ -63,6 +63,21 @@ Check 'the locked screen comes back after being closed by force' ($back.Count -e
 Screens | Sort-Object { $_.CommandLine -notmatch '--guard' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Start-Sleep 2
 Check 'the locked screen can be stopped by an administrator' (-not (Screens))
+# Protection of the owner's own account, with a stand-in for the screen that closes by itself.
+$system = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$consent = (Get-ItemProperty $system).ConsentPromptBehaviorAdmin
+function Get-TaskManagerPolicy { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableTaskMgr }
+$stand = New-Item -ItemType Directory "$env:TEMP\kiosk-stand-in"
+Copy-Item "$env:SystemRoot\System32\cmd.exe" "$stand\Kiosk.exe"
+$lock = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$dir\lock-here.ps1`" -Sid $mySid -Exe `"$stand\Kiosk.exe`"" -PassThru
+for ($i = 0; $i -lt 60 -and -not (Get-ItemProperty HKLM:\SOFTWARE\Kiosk\Here -Name Ready -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+Check 'task manager is off and Windows asks for a password' ((Get-TaskManagerPolicy) -eq 1 -and (Get-ItemProperty $system).ConsentPromptBehaviorAdmin -eq 1)
+Check 'the next sign-in would restore' ([bool](Get-ScheduledTask -TaskName 'Kiosk Restore'))
+Start-Process "$stand\Kiosk.exe" '/c rem --room & ping -n 6 127.0.0.1 >nul & exit 0' -WindowStyle Hidden
+Check 'the lock ends when the screen is closed properly' ($lock.WaitForExit(40000) -and $lock.ExitCode -eq 0)
+Check 'Windows is as it was' (-not (Get-TaskManagerPolicy) -and (Get-ItemProperty $system).ConsentPromptBehaviorAdmin -eq $consent -and -not (Test-Path HKLM:\SOFTWARE\Kiosk\Here) -and -not (Get-ScheduledTask -TaskName 'Kiosk Restore' -ErrorAction SilentlyContinue))
+Remove-Item $stand -Recurse
 $app = Start-Process "$dir\Kiosk.exe" -PassThru
 Start-Sleep 8
 Check 'owner manages the shared data' (-not $app.HasExited -and (Test-Path "$shared\kiosk.db-shm"))

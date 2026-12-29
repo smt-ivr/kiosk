@@ -14,7 +14,7 @@ sealed record AdminActions(Action Done, Action Exit)
     public Func<string>? Uninstall { get; init; }
     public Func<string, bool, Task<string>>? CreateUser { get; init; }
     public Func<Task<string>>? Unlock { get; init; }
-    public Action? LockHere { get; init; }
+    public Func<bool, Task<string>>? LockHere { get; init; }
     public Func<string, Task<string>>? ApplySites { get; init; }
     public bool CanUpdate { get; init; }
 }
@@ -413,12 +413,21 @@ sealed class AdminView : UserControl
                 result.Text = error != "" ? error : "הנעילה בוטלה. בכניסה הבאה המשתמש יקבל שולחן עבודה רגיל.";
             })));
         if (_actions.LockHere is { } here)
-            card.Children.Add(Ui.Field("או בחשבון הזה, בלי משתמש נפרד (רק לתפריט תוכנות, וכשיש לחשבון סיסמת Windows)", Ui.Row(Ui.Confirmed("נעילת המחשב הזה עכשיו", () =>
+        {
+            var warned = false;
+            card.Children.Add(Ui.Field("או בחשבון הזה, בלי משתמש נפרד", Ui.Row(Ui.Confirmed("נעילת המחשב הזה עכשיו", async () =>
             {
-                // With the whole computer in an administrator's account, nothing can stop a customer from closing the kiosk.
-                if (get().Room) result.Text = "חדר מחשבים פועל רק במשתמש נפרד, כי בחשבון שלכם לקוח יכול לסגור את התוכנה. לחצו למעלה על \"יצירה ונעילה\".";
-                else here();
+                if (!warned && OperatingSystem.IsWindows() && Protection.NoPassword())
+                {
+                    warned = true;
+                    result.Text = "לחשבון הזה אין סיסמת Windows, ולכן לקוח שמבין במחשבים יוכל לעקוף את הנעילה. מומלץ להגדיר סיסמה. כדי לנעול בכל זאת, לחצו שוב.";
+                    return;
+                }
+                result.Text = "נועל...";
+                result.Text = await here(get().Room);
             }))));
+            card.Children.Add(Ui.Text("מנהל המשימות נחסם עד היציאה עם סיסמת המנהל. בחדר מחשבים הלקוח רואה גם את הקבצים שלכם ואת החשבונות הפתוחים בדפדפן.", 13, color: Ui.Muted));
+        }
         card.Children.Add(result);
         return Ui.Card(card);
     }

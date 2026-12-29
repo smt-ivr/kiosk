@@ -63,6 +63,18 @@ public static class Protection
             }
     }
 
+    /// <summary>Whether lock-here.ps1 has finished preparing Windows.</summary>
+    public static bool Ready => Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Kiosk\Here", "Ready", null) != null;
+
+    /// <summary>Whether this Windows account has an empty password.</summary>
+    public static bool NoPassword()
+    {
+        if (LogonUserW(Environment.UserName, Environment.UserDomainName, "", 3, 0, out var token)) { CloseHandle(token); return true; }
+        return Marshal.GetLastWin32Error() == 1327; // the empty password is right, but Windows does not allow it over the network
+    }
+
+    [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool LogonUserW(string user, string domain, string password, int type, int provider, out nint token);
+    [DllImport("kernel32")] private static extern bool CloseHandle(nint handle);
     [DllImport("user32")] private static extern bool LockWorkStation();
     [DllImport("kernel32")] private static extern nint GetCurrentProcess();
     [DllImport("kernel32")] private static extern nint LocalFree(nint memory);

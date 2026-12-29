@@ -76,7 +76,7 @@ public static class AppGuard
 public sealed class RoomLauncher : IAppLauncher
 {
     // The desktop itself, which Windows would start again anyway.
-    private static readonly string[] Desktop = ["explorer", "sihost", "taskhostw", "ctfmon", "StartMenuExperienceHost", "ShellExperienceHost", "SearchHost", "SearchApp", "TextInputHost", "RuntimeBroker"];
+    private static readonly string[] Desktop = ["explorer", "sihost", "taskhostw", "ctfmon", "StartMenuExperienceHost", "ShellExperienceHost", "SearchHost", "SearchApp", "TextInputHost", "RuntimeBroker", "Kiosk"];
 
     public IRunningApp Launch(KioskApp app) => new Use();
 

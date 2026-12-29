@@ -113,6 +113,10 @@ function Exit-ThisSession {
 # The service stops watching first, so that it does not sign out a user who has the regular desktop again.
 function Remove-Watch { if (Test-Path 'HKLM:\SOFTWARE\Kiosk\Users') { Remove-Item 'HKLM:\SOFTWARE\Kiosk\Users' -Recurse } }
 
+# Also undoes a lock in the owner's own account that was interrupted.
+$lockScript = Join-Path $PSScriptRoot 'lock-here.ps1'
+if (Test-Path -LiteralPath $lockScript) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $lockScript -Restore }
+
 $problems = 0
 try {
     switch ($Action) {
@@ -172,7 +176,7 @@ try {
                 Remove-LocalUser -SID $u.SID
             }
             # Named files only, in case the folder also holds something of yours.
-            foreach ($name in 'Kiosk.exe', 'setup-kiosk.cmd', 'setup-kiosk.ps1', 'rescue.cmd', 'rescue.ps1', 'web-policy.ps1',
+            foreach ($name in 'Kiosk.exe', 'setup-kiosk.cmd', 'setup-kiosk.ps1', 'rescue.cmd', 'rescue.ps1', 'web-policy.ps1', 'lock-here.ps1',
                 'av_libglesv2.dll', 'e_sqlite3.dll', 'libHarfBuzzSharp.dll', 'libSkiaSharp.dll') {
                 $path = Join-Path $PSScriptRoot $name
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
