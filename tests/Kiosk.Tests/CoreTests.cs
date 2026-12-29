@@ -101,6 +101,16 @@ public sealed class CoreTests : IDisposable
     }
 
     [Fact]
+    public void Owner_changes_are_seen_by_the_kiosk()
+    {
+        using var owner = new Store(_file);
+        Assert.False(_store.ChangedElsewhere());
+        _store.SetSetting("title", "a"); Assert.False(_store.ChangedElsewhere());
+        owner.CreateVoucher(100); Assert.True(_store.ChangedElsewhere()); Assert.False(_store.ChangedElsewhere());
+        Assert.Single(_store.GetVouchers());
+    }
+
+    [Fact]
     public void Password_and_limiter()
     {
         var p = new AdminPassword(_store); Assert.False(p.IsSet); Assert.False(p.Verify(""));

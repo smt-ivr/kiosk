@@ -14,6 +14,14 @@ public static class Program
     public static string DataDir { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kiosk");
 
+    /// <summary>
+    /// Once a kiosk user exists, setup-kiosk.ps1 moves the data to a folder shared with the owner's account.
+    /// The registry value can be written only by a Windows administrator, so a customer cannot redirect it.
+    /// </summary>
+    public static string DatabaseDir { get; } =
+        OperatingSystem.IsWindows() && Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Kiosk", "DataDir", null) is string shared
+            ? shared : DataDir;
+
     /// <summary>Only --kiosk locks the computer; opening the program normally never does.</summary>
     public static bool Locked { get; private set; }
 
@@ -23,8 +31,10 @@ public static class Program
         Locked = OperatingSystem.IsWindows() && args.Contains("--kiosk");
         if (args is ["--set-password", var db]) return SetPassword(db);
         Directory.CreateDirectory(DataDir);
-        var mutex = new Mutex(true, "Local\\KioskApp", out var first);
-        if (!first) return 1;
+        var mutex = new Mutex(false, "Local\\KioskApp");
+        // After a restart by the program itself, the previous copy may need a moment to close.
+        try { if (!mutex.WaitOne(TimeSpan.FromSeconds(args.Contains("--ready") ? 15 : 0))) return 1; }
+        catch (AbandonedMutexException) { }
         var uptime = Stopwatch.StartNew();
         try { return AppBuilder.Configure<KioskApplication>().UsePlatformDetect().StartWithClassicDesktopLifetime(args); }
         catch (Exception e)
@@ -78,11 +88,13 @@ public sealed class KioskApplication : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var store = new Store(Path.Combine(Program.DataDir, "kiosk.db"));
+            var store = new Store(Path.Combine(Program.DatabaseDir, "kiosk.db"));
             IAppLauncher launcher = OperatingSystem.IsWindows() ? new WindowsLauncher() : new BasicLauncher();
             var hook = Program.Locked && OperatingSystem.IsWindows() ? new KeyboardLock() : null;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
-            desktop.MainWindow = new MainWindow(store, launcher, TimeProvider.System, Program.Locked);
+            var window = new MainWindow(store, launcher, TimeProvider.System, Program.Locked);
+            if (desktop.Args is ["--ready", var user]) window.ShowHome($"המשתמש {user} מוכן ונעול. מתנתקים מ-Windows ונכנסים אליו. את הניהול ממשיכים מכאן.");
+            desktop.MainWindow = window;
             desktop.Exit += (_, _) => { if (OperatingSystem.IsWindows()) hook?.Dispose(); store.Dispose(); };
         }
         base.OnFrameworkInitializationCompleted();

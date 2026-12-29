@@ -13,14 +13,14 @@ sealed class AdminView : UserControl
     private readonly AdminPassword _password;
     private readonly TabControl _tabs;
 
-    public AdminView(Window window, Store store, AdminPassword password, Action done, Action exit, Func<string>? uninstall, Func<string, Task<string>>? createUser)
+    public AdminView(Window window, Store store, AdminPassword password, Action done, Action exit, Func<string>? uninstall, Func<string, Task<string>>? createUser, Func<Task<string>> unlock)
     {
         (_window, _store, _password) = (window, store, password);
         _tabs = new TabControl();
         _tabs.Items.Add(new TabItem { Header = "תוכנות", Content = Apps() });
         _tabs.Items.Add(new TabItem { Header = "קודים", Content = Codes() });
         _tabs.Items.Add(new TabItem { Header = "דוח", Content = Report() });
-        _tabs.Items.Add(new TabItem { Header = "הגדרות", Content = Settings(exit, uninstall, createUser) });
+        _tabs.Items.Add(new TabItem { Header = "הגדרות", Content = Settings(exit, uninstall, createUser, unlock) });
         _tabs.SelectionChanged += (_, e) => { if (e.Source == _tabs && _tabs.SelectedIndex == 2) ((TabItem)_tabs.Items[2]!).Content = Report(); };
 
         var back = Ui.Button("חזרה לקיוסק", done, true);
@@ -49,15 +49,15 @@ sealed class AdminView : UserControl
     }
 
     // ---- apps ----
-    private Control Apps(KioskApp? edit = null)
+    private Control Apps(KioskApp? edit = null, string message = "")
     {
-        void Reload(KioskApp? e = null) => ((TabItem)_tabs.Items[0]!).Content = Apps(e);
+        void Reload(KioskApp? e = null, string m = "") => ((TabItem)_tabs.Items[0]!).Content = Apps(e, m);
         var name = new TextBox { PlaceholderText = "שם התוכנה", Text = edit?.Name, Width = 200 };
         var path = new TextBox { PlaceholderText = @"C:\Program Files\...\app.exe", Text = edit?.Path, Width = 420, FlowDirection = Avalonia.Media.FlowDirection.LeftToRight };
         var arguments = new TextBox { PlaceholderText = "פרמטרים (לא חובה)", Text = edit?.Arguments, Width = 200 };
         var mode = new ComboBox { ItemsSource = new[] { "ללא תשלום", "תשלום לפי דקה", "תשלום לפתיחה" }, SelectedIndex = (int)(edit?.Pricing ?? PricingMode.PerMinute), Width = 170 };
         var price = new TextBox { PlaceholderText = "מחיר בש\"ח", Text = edit is { PriceAgorot: > 0 } ? Ui.Money(edit.PriceAgorot)[1..] : "", Width = 120 };
-        var error = Ui.Text("", color: Ui.Danger);
+        var error = Ui.Text(message, color: Ui.Danger);
 
         async void Browse()
         {
@@ -77,7 +77,9 @@ sealed class AdminView : UserControl
             if (amount is not { } a || (a == 0 && pricing != PricingMode.Free)) { error.Text = "המחיר אינו תקין. לדוגמה: 0.50"; return; }
             if (!File.Exists(Environment.ExpandEnvironmentVariables(file))) { error.Text = "הקובץ לא נמצא."; return; }
             _store.SaveApp(new KioskApp(edit?.Id ?? 0, name.Text.Trim(), file, (arguments.Text ?? "").Trim(), pricing, a, edit?.Enabled ?? true));
-            Reload();
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + Path.DirectorySeparatorChar;
+            Reload(null, Path.GetFullPath(file).StartsWith(home, StringComparison.OrdinalIgnoreCase)
+                ? "נשמר, אבל התוכנה מותקנת רק בחשבון שלכם ולא תיפתח אצל משתמש הקיוסק. התקינו אותה לכל המשתמשים במחשב." : "");
         }
 
         var buttons = Ui.Row(Ui.Button(edit == null ? "הוספה" : "שמירה", Save, true));
@@ -162,7 +164,7 @@ sealed class AdminView : UserControl
     }
 
     // ---- settings ----
-    private Control Settings(Action exit, Func<string>? uninstall, Func<string, Task<string>>? createUser)
+    private Control Settings(Action exit, Func<string>? uninstall, Func<string, Task<string>>? createUser, Func<Task<string>> unlock)
     {
         var title = new TextBox { Text = _store.GetSetting("title") ?? "ברוכים הבאים", Width = 340, MaxLength = 60 };
         var old = new TextBox { PasswordChar = '●', PlaceholderText = "סיסמה נוכחית", Width = 220 };
@@ -182,7 +184,7 @@ sealed class AdminView : UserControl
                 }, true)))),
             Confirmed("סגירת הקיוסק", exit),
         };
-        if (createUser != null) items.Insert(1, UserCard(createUser));
+        if (createUser != null) items.Insert(1, UserCard(createUser, unlock));
         if (uninstall != null)
             items.Add(Ui.Card(Ui.Column(Ui.Text("הסרה מהמחשב", 20, true),
                 Ui.Text("מוחקת את התוכנה, את כל הקודים והיתרות, את הדוחות ואת הגדרות הנעילה. משתמש Windows שהקיוסק יצר יימחק עם כל הקבצים שבו, אם אינו מחובר. אי אפשר לשחזר אותם. נדרשת הרשאת מנהל Windows.", color: Ui.Muted),
@@ -192,21 +194,19 @@ sealed class AdminView : UserControl
 
     internal static bool IsUserName(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, @"^[A-Za-z0-9_-]{1,20}\z");
 
-    private static Control UserCard(Func<string, Task<string>> createUser)
+    private static Control UserCard(Func<string, Task<string>> createUser, Func<Task<string>> unlock)
     {
         var name = new TextBox { Text = "kiosk", Width = 220, MaxLength = 20 };
         var result = Ui.Text("", color: Ui.Accent);
-        Button go = null!;
-        go = Ui.Button("יצירה ונעילה", async () =>
+        var go = Ui.Button("יצירה ונעילה", async () =>
         {
-            go.IsEnabled = false;
             result.Text = "מכין את המשתמש...";
             result.Text = await createUser((name.Text ?? "").Trim());
-            go.IsEnabled = true;
         }, true);
+        var free = Ui.Button("ביטול הנעילה", async () => result.Text = await unlock());
         return Ui.Card(Ui.Column(Ui.Text("משתמש Windows נעול לקיוסק", 20, true),
-            Ui.Text("יוצר משתמש חדש בלי סיסמת Windows, או נועל משתמש קיים, ומעתיק אליו את התוכנות, הקודים וסיסמת המנהל. החשבון שלכם אינו משתנה.", color: Ui.Muted),
-            Ui.Row(name, go), result));
+            Ui.Text("יוצר משתמש חדש בלי סיסמת Windows, או נועל משתמש קיים, שיראה רק את הקיוסק. הנתונים משותפים: ממשיכים לנהל תוכנות, קודים ודוחות מהחשבון הזה.", color: Ui.Muted),
+            Ui.Row(name, go, free), result));
     }
 
     /// <summary>A button that acts only on a second click.</summary>

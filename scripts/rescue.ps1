@@ -37,7 +37,7 @@ if ($Action -eq 'Remove' -and -not $FromUninstaller -and (Test-Path -LiteralPath
 }
 
 # Only the copy next to this script is closed.
-$running = @(Get-Process Kiosk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+$running = @(if ($Action -ne 'Desktop') { Get-Process Kiosk -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } })
 $desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
 $empty = @($running | ForEach-Object { $_.SessionId } | Where-Object { $desktops -notcontains $_ } | Select-Object -Unique)
 $running | Stop-Process -Force
@@ -98,7 +98,7 @@ switch ($Action) {
         Write-Host 'Done. If the kiosk user is signed in, sign out and in again.'
     }
     'Password' {
-        $databases = @($profiles | ForEach-Object { Join-Path $_.LocalPath 'AppData\Local\Kiosk\kiosk.db' } | Where-Object { Test-Path -LiteralPath $_ })
+        $databases = @(@($profiles | ForEach-Object { Join-Path $_.LocalPath 'AppData\Local\Kiosk\kiosk.db' }) + (Join-Path $env:ProgramData 'Kiosk\kiosk.db') | Where-Object { Test-Path -LiteralPath $_ })
         if (-not $databases) { throw 'No kiosk data was found.' }
         if (-not $NewPassword) {
             $secure = Read-Host 'New manager password (at least 6 characters)' -AsSecureString
@@ -128,6 +128,12 @@ switch ($Action) {
                 cmd.exe /c rd /s /q "`"$path`"" # rd does not follow links out of the folder
                 if (Test-Path -LiteralPath $path) { Write-Warning "Could not delete $path"; $problems++ }
             }
+        }
+        if (Test-Path 'HKLM:\SOFTWARE\Kiosk') {
+            $path = Join-Path $env:ProgramData 'Kiosk'
+            cmd.exe /c rd /s /q "`"$path`""
+            if (Test-Path -LiteralPath $path) { Write-Warning "Could not delete $path"; $problems++ }
+            else { Remove-Item 'HKLM:\SOFTWARE\Kiosk' -Recurse }
         }
         foreach ($u in Get-LocalUser | Where-Object { $_.Description -eq 'Created by the Kiosk program' }) {
             $sid = $u.SID.Value

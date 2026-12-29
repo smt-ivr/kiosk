@@ -1,7 +1,7 @@
 <#
 Turns a dedicated Windows user into a kiosk user: Kiosk.exe replaces the desktop for that user only.
 Run as administrator from another account. A missing user is created, without a Windows password.
-Apps, codes and the manager password are copied from -CopyFrom, unless that user already has its own.
+The data moves to a folder shared by the kiosk user and -Owner, who goes on managing from their own account.
 
   .\setup-kiosk.ps1 -User kiosk
 To undo, run rescue.cmd.
@@ -11,6 +11,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,20}$')][string]$User,
     [string]$Exe = (Join-Path $PSScriptRoot 'Kiosk.exe'),
     [string]$CopyFrom = (Join-Path $env:LOCALAPPDATA 'Kiosk'),
+    [ValidatePattern('^S-1-[0-9-]+$')][string]$Owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
     [switch]$Create
 )
 $ErrorActionPreference = 'Stop'
@@ -41,13 +42,24 @@ if (-not $userProfile) {
     $userProfile = $buffer.ToString()
 }
 
-$data = Join-Path $userProfile 'AppData\Local\Kiosk'
-if (-not (Test-Path -LiteralPath (Join-Path $data 'kiosk.db'))) {
-    if (-not (Test-Path -LiteralPath (Join-Path $CopyFrom 'kiosk.db'))) {
-        throw 'Open the kiosk in your own account first, and set a manager password and apps.'
-    }
-    New-Item -ItemType Directory -Path $data -Force | Out-Null
-    Copy-Item -Path (Join-Path $CopyFrom 'kiosk.db*') -Destination $data
+$shared = Join-Path $env:ProgramData 'Kiosk'
+$key = 'HKLM:\SOFTWARE\Kiosk'
+$inUse = (Get-ItemProperty -Path $key -Name DataDir -ErrorAction SilentlyContinue).DataDir -eq $shared
+if (-not $inUse) {
+    # The owner's data; or, when there is none, what was set up inside the kiosk user by an earlier version.
+    $source = @($CopyFrom, (Join-Path $userProfile 'AppData\Local\Kiosk')) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'kiosk.db') } | Select-Object -First 1
+    if (-not $source) { throw 'Open the kiosk in your own account first, and set a manager password and apps.' }
+    # Any user can create folders there, so one that this script did not register is not trusted.
+    if (Test-Path -LiteralPath $shared) { Rename-Item -LiteralPath $shared -NewName ('Kiosk.old-' + [guid]::NewGuid().ToString('N')) }
+    New-Item -ItemType Directory -Path $shared | Out-Null
+}
+# Administrators, Windows, the owner and the kiosk user. Other users have no access.
+icacls.exe $shared /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*${Owner}:(OI)(CI)M" "*${sid}:(OI)(CI)M" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Could not set the permissions of the shared data.' }
+if (-not $inUse) {
+    Copy-Item -Path (Join-Path $source 'kiosk.db*') -Destination $shared
+    if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
+    Set-ItemProperty -Path $key -Name DataDir -Value $shared
 }
 
 $hive = 'HKU\KioskSetup'

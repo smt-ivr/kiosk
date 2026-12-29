@@ -54,6 +54,17 @@ public sealed class Store : IDisposable
     private static string Now() => DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
     private static DateTime Date(string s) => DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
 
+    private long _version = -1;
+
+    /// <summary>True when another program (the owner managing from another Windows user) changed the data since the last call.</summary>
+    public bool ChangedElsewhere()
+    {
+        var now = Query("PRAGMA data_version", r => r.GetInt64(0))[0];
+        var changed = _version != -1 && now != _version;
+        _version = now;
+        return changed;
+    }
+
     // ---- settings ----
     public string? GetSetting(string key) =>
         Query("SELECT value FROM settings WHERE key=$k", r => r.GetString(0), ("$k", key)).FirstOrDefault();

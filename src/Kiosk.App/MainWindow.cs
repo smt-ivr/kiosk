@@ -23,6 +23,7 @@ public sealed class MainWindow : Window
     private SessionBar? _bar;
     private long _lastInput;
     private bool _exitAllowed;
+    private TextBox? _codeBox;
 
     public MainWindow(Store store, IAppLauncher launcher, TimeProvider clock, bool locked)
     {
@@ -62,6 +63,8 @@ public sealed class MainWindow : Window
     {
         _session.Tick();
         if (_session.Current != null) { _bar?.Refresh(); return; }
+        // Show changes that the owner makes from another account, without erasing a code that is being typed.
+        if (_store.ChangedElsewhere() && Content is DockPanel && string.IsNullOrEmpty(_codeBox?.Text)) ShowHome();
         if (_password.IsSet && _clock.GetElapsedTime(_lastInput) > IdleLimit && (_session.Code != null || Content is AdminView)) Logout();
     }
 
@@ -99,6 +102,7 @@ public sealed class MainWindow : Window
         if (_session.Code == null)
         {
             var code = new TextBox { PlaceholderText = "קוד בן 10 ספרות", Width = 240, MaxLength = 10, FontSize = 18, Name = "Code" };
+            _codeBox = code;
             void Login()
             {
                 if (_codeLimiter.IsLocked) { error.Text = "יותר מדי ניסיונות. נסו שוב בעוד דקה."; return; }
@@ -115,7 +119,7 @@ public sealed class MainWindow : Window
             code.KeyDown += (_, e) => { if (e.Key == Key.Enter) Login(); };
             account = Ui.Row(code, Ui.Button("כניסה", Login, true));
         }
-        else account = Ui.Row(Ui.Text("יתרה: " + Ui.Money(_session.Balance), 22, true), Ui.Button("יציאה", Logout));
+        else (_codeBox, account) = (null, Ui.Row(Ui.Text("יתרה: " + Ui.Money(_session.Balance), 22, true), Ui.Button("יציאה", Logout)));
 
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(account, Dock.Right);
@@ -205,27 +209,44 @@ public sealed class MainWindow : Window
     {
         _session = NewSession(null);
         Content = new AdminView(this, _store, _password, Logout, Exit, File.Exists(Uninstaller) ? Uninstall : null,
-            !_locked && OperatingSystem.IsWindows() && File.Exists(SetupScript) ? CreateKioskUser : null);
+            !_locked && OperatingSystem.IsWindows() && File.Exists(SetupScript) ? CreateKioskUser : null, Unlock);
     }
 
     private static string SetupScript => Path.Combine(AppContext.BaseDirectory, "setup-kiosk.ps1");
 
-    /// <summary>Creates a locked Windows user with a copy of these settings. Returns the text to show.</summary>
-    private static async Task<string> CreateKioskUser(string user)
+    /// <summary>Creates a locked Windows user that shares this data, then restarts on the shared data. Returns an error.</summary>
+    private async Task<string> CreateKioskUser(string user)
     {
+        if (!OperatingSystem.IsWindows()) return "";
         if (!AdminView.IsUserName(user)) return "שם המשתמש יכול להכיל עד 20 אותיות באנגלית וספרות.";
+        var owner = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+        IsEnabled = false; // nothing may change while the data is being copied
+        var error = await RunElevated(SetupScript, $"-User {user} -Create -Owner {owner} -CopyFrom \"{Program.DatabaseDir}\"");
+        IsEnabled = true;
+        if (error != "") return error;
+        System.Diagnostics.Process.Start(Environment.ProcessPath!, ["--ready", user]);
+        Close();
+        return "";
+    }
+
+    private static async Task<string> Unlock()
+    {
+        var error = await RunElevated(Path.Combine(AppContext.BaseDirectory, "rescue.ps1"), "-Action Desktop");
+        return error != "" ? error : "הנעילה בוטלה. בכניסה הבאה המשתמש יקבל שולחן עבודה רגיל.";
+    }
+
+    private static async Task<string> RunElevated(string script, string arguments)
+    {
         try
         {
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{SetupScript}\" -User {user} -Create -CopyFrom \"{Program.DataDir}\"",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" {arguments}",
                 UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
             })!;
             await p.WaitForExitAsync();
-            return p.ExitCode == 0
-                ? $"המשתמש {user} מוכן ונעול. מתנתקים מ-Windows ונכנסים אליו."
-                : "הפעולה נכשלה. ודאו שהמשתמש אינו מנהל ואינו מחובר כעת. לפרטים: \"נעילת משתמש לקיוסק\" בתפריט התחל.";
+            return p.ExitCode == 0 ? "" : "הפעולה נכשלה. ודאו שמשתמש הקיוסק אינו מנהל ואינו מחובר כעת.";
         }
         catch (System.ComponentModel.Win32Exception) { return "הפעולה לא התחילה. נדרש אישור של מנהל Windows."; }
     }

@@ -31,8 +31,15 @@ function Read-Settings {
 $sid = (Get-LocalUser kiosktest).SID.Value
 $home1 = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'").LocalPath
 Check 'user created with a folder' (Test-Path "$home1\NTUSER.DAT")
-Check 'settings copied' (Test-Path "$home1\AppData\Local\Kiosk\kiosk.db")
-Check 'user can write its data' ((icacls "$home1\AppData\Local\Kiosk\kiosk.db" | Out-String) -match 'kiosktest:.*\(F\)')
+$shared = "$env:ProgramData\Kiosk"
+Check 'data shared' (Test-Path "$shared\kiosk.db")
+$acl = icacls "$shared\kiosk.db" | Out-String
+Check 'kiosk user and owner can write' ($acl -match 'kiosktest:.*\(M\)' -and $acl -match "$($env:USERNAME):.*\(M\)")
+Check 'other users cannot read' ($acl -notmatch 'BUILTIN\\Users|Everyone|Authenticated')
+$app = Start-Process "$dir\Kiosk.exe" -PassThru
+Start-Sleep 8
+Check 'owner manages the shared data' (-not $app.HasExited -and (Test-Path "$shared\kiosk.db-shm"))
+Stop-Process -Id $app.Id
 Check 'user is standard' (-not (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID.Value -eq $sid }))
 $s = Read-Settings
 Check 'kiosk replaces the desktop' ($s -match 'Kiosk\.exe" --kiosk')
@@ -56,6 +63,7 @@ Check 'short password refused' $short
 Check 'created user deleted' (-not (Get-LocalUser kiosktest -ErrorAction SilentlyContinue))
 Check 'its folder deleted' (-not (Test-Path $home1))
 Check 'other users kept' ([bool](Get-LocalUser mine))
+Check 'shared data deleted' (-not (Test-Path $shared) -and -not (Test-Path HKLM:\SOFTWARE\Kiosk))
 Check 'my data deleted' (-not (Test-Path $mine))
 for ($i = 0; $i -lt 20 -and (Test-Path $dir); $i++) { Start-Sleep 1 } # the uninstaller deletes itself last
 Check 'not listed in Windows apps' (-not (Test-Path $entry))

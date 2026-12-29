@@ -69,7 +69,7 @@ public sealed class AppTests
             w.ShowAdmin(); Shot(w, null);
             All<TabControl>(w)[0].SelectedIndex = 2;
             Shot(w, "6-report");
-            All<TabControl>(w)[0].SelectedIndex = 3;
+            w.Content = new AdminView(w, store, new AdminPassword(store), () => { }, () => { }, () => "", _ => Task.FromResult(""), () => Task.FromResult("")) { Tab = 3 };
             Shot(w, "7-settings");
             w.Close();
         }, CancellationToken.None);
