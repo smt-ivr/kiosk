@@ -30,6 +30,8 @@ public static class Program
     /// <summary>A locked user's screen, which reaches the data only through the service.</summary>
     public static bool Client { get; private set; }
 
+    public static string[] Arguments { get; private set; } = [];
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -38,8 +40,11 @@ public static class Program
         {
             if (args is ["--service"]) { using var data = OpenStore(); return Service.Run(data); }
             if (args is ["--probe"]) return Probe();
+            if (args is ["--guard", var watched, .. var original] && int.TryParse(watched, out var pid)) return Protection.Guard(pid, original);
             Mode = args.Contains("--room") ? ScreenMode.Room : args.Contains("--kiosk") ? ScreenMode.Apps : ScreenMode.Window;
             Client = args.Contains("--client");
+            Arguments = args;
+            if (Mode != ScreenMode.Window) Protection.ShieldThis();
         }
         Directory.CreateDirectory(DataDir);
         var mutex = new Mutex(false, "Local\\KioskApp");
@@ -53,7 +58,7 @@ public static class Program
             File.AppendAllText(Path.Combine(DataDir, "errors.log"), $"{DateTime.Now:s} {e}\n");
             mutex.Dispose();
             // Come back after a crash, but do not loop when startup itself is failing.
-            if (uptime.Elapsed > TimeSpan.FromSeconds(30)) Process.Start(Environment.ProcessPath!, args);
+            if (uptime.Elapsed > TimeSpan.FromSeconds(30) && (Mode == ScreenMode.Window || Client)) Process.Start(Environment.ProcessPath!, args);
             return 2;
         }
     }
@@ -112,13 +117,18 @@ public sealed class KioskApplication : Application
         {
             var windows = OperatingSystem.IsWindows();
             var store = Program.Client ? null : Program.OpenStore();
-            IBackend backend = store != null ? new LocalBackend(store, TimeProvider.System) : new RemoteBackend(windows ? Service.Connect : () => throw new IOException());
+            var hub = new ScreenHub(TimeProvider.System);
+            // Once there is a locked user, the background service holds the connection to the site instead.
+            var agent = store == null || Program.DatabaseDir != Program.DataDir ? null
+                : new CloudAgent(store, new Management(store, hub, Updater.Current.ToString(), null, OperatingSystem.IsWindows() ? Service.Restart : null), Updater.Current.ToString());
+            agent?.Start();
+            IBackend backend = store != null ? new LocalBackend(store, TimeProvider.System, hub) : new RemoteBackend(windows ? Service.Connect : () => throw new IOException());
             var input = windows ? new InputLock { System = Program.Mode != ScreenMode.Window } : null;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
             var window = new MainWindow(backend, store, windows ? new WindowsLauncher() : new BasicLauncher(), TimeProvider.System, Program.Mode, input);
             if (desktop.Args is ["--ready", var user]) window.ShowHome($"המשתמש {user} מוכן ונעול. מתנתקים מ-Windows ונכנסים אליו. את הניהול ממשיכים מכאן.");
             desktop.MainWindow = window;
-            desktop.Exit += (_, _) => { if (OperatingSystem.IsWindows()) input?.Dispose(); store?.Dispose(); };
+            desktop.Exit += (_, _) => { if (OperatingSystem.IsWindows()) input?.Dispose(); agent?.Dispose(); store?.Dispose(); };
         }
         base.OnFrameworkInitializationCompleted();
     }

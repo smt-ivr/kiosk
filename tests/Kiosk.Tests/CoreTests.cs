@@ -221,3 +221,113 @@ public sealed class CoreTests : IDisposable
         Assert.True(l.IsLocked); _clock.Advance(61); Assert.False(l.IsLocked);
     }
 }
+
+public class CloudTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("kiosk-cloud-").FullName;
+    private readonly Store _store;
+    private readonly FakeClock _clock = new();
+
+    public CloudTests() => _store = new Store(Path.Combine(_dir, "kiosk.db"));
+    public void Dispose() { _store.Dispose(); Directory.Delete(_dir, true); }
+
+    private static System.Text.Json.Nodes.JsonObject Args(object o) => System.Text.Json.JsonSerializer.SerializeToNode(o, System.Text.Json.JsonSerializerOptions.Web)!.AsObject();
+
+    [Fact]
+    public void Backup_brings_back_the_data_but_not_the_site_keys()
+    {
+        var c = new Customers(_store).Create("a", null, "0501234567", "1234");
+        _store.TopUp(c.Id, 700);
+        new CloudOptions { User = "one", Token = "t1", Key = "k1" }.Save(_store);
+        var copy = _store.Snapshot();
+        Assert.DoesNotContain("\"t1\"", System.Text.Encoding.UTF8.GetString(copy));
+        _store.DeleteCustomer(c.Id);
+        new CloudOptions { User = "two", Token = "t2" }.Save(_store);
+        _store.Restore(copy);
+        Assert.Equal(700, _store.GetCustomer(c.Id)!.BalanceAgorot);
+        Assert.Equal("t2", CloudOptions.Load(_store).Token);
+        Assert.ThrowsAny<Exception>(() => _store.Restore([1, 2, 3]));
+        Assert.Equal(700, _store.GetCustomer(c.Id)!.BalanceAgorot);
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp*"));
+        var key = new byte[32];
+        var sealedData = CloudCrypto.Seal(key, copy);
+        Assert.Equal(copy, CloudCrypto.Open(key, sealedData));
+        sealedData[40] ^= 1;
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() => CloudCrypto.Open(key, sealedData));
+    }
+
+    [Fact]
+    public async Task Site_does_only_what_the_owner_allows()
+    {
+        var hub = new ScreenHub(_clock);
+        var m = new Management(_store, hub, "1");
+        var c = new Customers(_store).Create("a", null, "0501234567", "1234");
+        await m.Call("load", Args(new { id = c.Id, sum = 300 }));
+        Assert.Equal(300, _store.GetCustomer(c.Id)!.BalanceAgorot);
+        foreach (var bad in new long[] { 0, -5, long.MaxValue }) await Assert.ThrowsAsync<ArgumentException>(() => m.Call("load", Args(new { id = c.Id, sum = bad })));
+        _store.SaveApp(new KioskApp(0, "x", "safe.exe", "", PricingMode.Free, 0, true, new AppRules { AllowedPrograms = "y.exe" }));
+        var app = _store.GetApps()[0];
+        await m.Call("saveApp", Args(new { id = app.Id, name = "new", path = "evil.exe", arguments = "/c", pricing = 1, price = 40, enabled = true, rules = new { print = true, allowedPrograms = "cmd.exe" } }));
+        app = _store.GetApps()[0];
+        Assert.Equal(("new", "safe.exe", "", 40L, "y.exe", true), (app.Name, app.Path, app.Arguments, app.PriceAgorot, app.Rules!.AllowedPrograms, app.Rules.Print));
+        (CloudOptions.Load(_store) with { Manage = false, Control = false }).Save(_store);
+        Assert.Equal("denied", Management.Code(await Assert.ThrowsAnyAsync<Exception>(() => m.Call("load", Args(new { id = c.Id, sum = 300 })))));
+        Assert.Equal("denied", Management.Code(await Assert.ThrowsAnyAsync<Exception>(() => m.Call("restart", []))));
+        Assert.NotNull(await m.Call("overview", []));
+    }
+
+    [Fact]
+    public async Task Owner_can_message_end_and_open_a_screen()
+    {
+        (new KioskOptions() with { Room = true }).Save(_store);
+        var hub = new ScreenHub(_clock);
+        var m = new Management(_store, hub, "1");
+        var screen = new LocalBackend(_store, _clock, hub);
+        Assert.Null(screen.Tick().Order);
+        var id = Assert.Single(hub.List()).Id;
+        await m.Call("order", Args(new { screen = id, kind = OrderKind.Message, text = "שלום" }));
+        Assert.Equal("שלום", screen.Tick().Order!.Text); Assert.Null(screen.Tick().Order);
+        Assert.Throws<InvalidOperationException>(() => screen.Start(0)); // nobody paid and nothing was given
+        await m.Call("order", Args(new { screen = id, kind = OrderKind.Free, minutes = 5 }));
+        Assert.Equal(OrderKind.Free, screen.Tick().Order!.Kind);
+        Assert.Equal(5, screen.Start(0).Rules!.MaxMinutes);
+        Assert.InRange(screen.Tick().SecondsLeft!.Value, 290, 300);
+        _clock.Advance(301);
+        Assert.Equal(EndReason.Limit, screen.Tick().Ended);
+        Assert.Throws<InvalidOperationException>(() => screen.Start(0)); // given once
+        _clock.Advance(20);
+        Assert.Empty(hub.List());
+    }
+
+    /// <summary>Against the real site code; site/test/site.mjs starts it and sets the address.</summary>
+    [Fact]
+    public async Task Computer_connects_and_restores_through_the_site()
+    {
+        if (Environment.GetEnvironmentVariable("KIOSK_SITE") is not { } url) return;
+        var user = "test-" + Guid.NewGuid().ToString("N")[..12];
+        var start = new CloudOptions { Url = url };
+        var mine = await CloudClient.Join(start, user, "password1", true, "one");
+        Assert.Equal("taken", (await Assert.ThrowsAsync<CloudException>(() => CloudClient.Join(start, user, "password1", true, "x"))).Code);
+        Assert.Equal("auth", (await Assert.ThrowsAsync<CloudException>(() => CloudClient.Join(start, user, "password2", false, "x"))).Code);
+        var c = new Customers(_store).Create("a", null, "0501234567", "1234");
+        _store.TopUp(c.Id, 700);
+        await CloudClient.Backup(mine, _store);
+        await CloudClient.SetPassword(mine, "password2");
+        // A new computer, with the new password only
+        var other = await CloudClient.Join(start, user, "password2", false, "two");
+        Assert.Equal(mine.Key, other.Key);
+        using var fresh = new Store(Path.Combine(_dir, "other.db"));
+        other.Save(fresh);
+        await CloudClient.Restore(other, fresh, Assert.Single(await CloudClient.Backups(other)).Id);
+        Assert.Equal(700, fresh.GetCustomer(c.Id)!.BalanceAgorot);
+        await CloudClient.Leave(mine);
+        Assert.Equal("auth", (await Assert.ThrowsAsync<CloudException>(() => CloudClient.Backups(mine))).Code);
+        using var agent = new CloudAgent(fresh, new Management(fresh, new ScreenHub(_clock), "1"), "1");
+        agent.Start();
+        for (var i = 0; i < 100 && !agent.Online; i++) await Task.Delay(100);
+        Assert.True(agent.Online);
+        (other with { Online = false }).Save(fresh);
+        for (var i = 0; i < 100 && agent.Online; i++) await Task.Delay(100);
+        Assert.False(agent.Online);
+    }
+}

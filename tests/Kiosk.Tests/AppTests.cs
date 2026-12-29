@@ -88,7 +88,7 @@ public sealed class AppTests
             Click(w, "דוח"); Shot(w, "6c-report");
             w.Content = new AdminView(w, store, new AdminActions(() => { }, () => { })
             {
-                Uninstall = () => "", CreateUser = (_, _) => Task.FromResult(""), Unlock = () => Task.FromResult(""), LockHere = _ => { }, ApplySites = _ => Task.FromResult(""), CanUpdate = true,
+                Uninstall = () => "", CreateUser = (_, _) => Task.FromResult(""), Unlock = () => Task.FromResult(""), LockHere = () => { }, ApplySites = _ => Task.FromResult(""), CanUpdate = true,
             }, 5);
             All<ComboBox>(w).First(x => x.Name == "Kind").SelectedIndex = 1;
             Box(w, "RoomPrice").Text = "0.25";
@@ -182,6 +182,7 @@ public sealed class AppTests
         {
             bool Ping() => running.ProcessIds.Any(id => { try { return Process.GetProcessById(id).ProcessName.Equals("ping", StringComparison.OrdinalIgnoreCase); } catch (ArgumentException) { return false; } });
             Assert.True(SpinWait.SpinUntil(Ping, 15000));
+            using (var shell = Process.GetProcessesByName("cmd").First(p => running.ProcessIds.Contains(p.Id))) Assert.True(Protection.Shield(shell.Handle));
             Assert.True(SpinWait.SpinUntil(() => { AppGuard.Enforce(running, app); return !Ping(); }, 10000));
             Assert.False(running.HasExited); // the app itself goes on
         }

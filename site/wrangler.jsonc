@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kiosk",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "smti.uk/kiosk", "zone_name": "smti.uk" },
+    { "pattern": "smti.uk/kiosk/*", "zone_name": "smti.uk" }
+  ],
+  // Everything is stored in Durable Objects, so there is no database to create by hand.
+  "assets": { "directory": "public", "binding": "ASSETS" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ACCOUNTS", "class_name": "Account" },
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account", "Registry"] }],
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}

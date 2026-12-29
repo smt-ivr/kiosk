@@ -48,7 +48,7 @@ if ($Action -ne 'Desktop') {
     $desktops = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId })
     $leave = @($running | Where-Object { $_.SessionId -ne 0 -and ($_.CommandLine -match '--client' -or $desktops -notcontains $_.SessionId) } |
         ForEach-Object { [int]$_.SessionId } | Select-Object -Unique)
-    $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $running | Sort-Object { $_.CommandLine -notmatch '--guard' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     $others = @($leave | Where-Object { $_ -ne $here })
     if ($others) {
         $wts = Add-Type -Name Wts -Namespace KioskRescue -PassThru -MemberDefinition '[DllImport("wtsapi32")] public static extern bool WTSLogoffSession(System.IntPtr server, int id, bool wait);'

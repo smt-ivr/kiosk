@@ -6,7 +6,7 @@ public enum EndReason { None, Funds, Limit }
 public sealed record KioskInfo(bool Ready, KioskOptions Options, LoginMode Login, bool SelfSignUp, List<KioskApp> Apps);
 
 /// <summary>Stamp changes when the owner changed something from another Windows user.</summary>
-public sealed record Usage(bool Running, EndReason Ended, double? SecondsLeft, long Balance, long Stamp);
+public sealed record Usage(bool Running, EndReason Ended, double? SecondsLeft, long Balance, long Stamp, Order? Order = null);
 
 public sealed class TooManyAttemptsException() : Exception("Too many attempts");
 
@@ -33,15 +33,17 @@ public interface IBackend
     bool VerifyAdmin(string password);
 }
 
-public sealed class LocalBackend(Store store, TimeProvider clock, AttemptLimiter customerLimiter, AttemptLimiter adminLimiter) : IBackend
+public sealed class LocalBackend(Store store, TimeProvider clock, AttemptLimiter customerLimiter, AttemptLimiter adminLimiter, ScreenHub? hub = null) : IBackend
 {
     private readonly Customers _customers = new(store);
     private readonly object _gate = new();
     private long? _customer;
     private KioskApp? _current;
+    private readonly string _screen = Guid.NewGuid().ToString("N");
+    private int _granted; // free minutes that the owner gave from the site
     private long _started, _paidUntil; // monotonic, so changing the system clock has no effect
 
-    public LocalBackend(Store store, TimeProvider clock) : this(store, clock, new AttemptLimiter(clock), new AttemptLimiter(clock)) { }
+    public LocalBackend(Store store, TimeProvider clock, ScreenHub? hub = null) : this(store, clock, new AttemptLimiter(clock), new AttemptLimiter(clock), hub) { }
 
     public KioskInfo Info() => new(new AdminPassword(store).IsSet, KioskOptions.Load(store), _customers.Mode, _customers.SelfSignUp, store.GetApps(true));
 
@@ -106,7 +108,12 @@ public sealed class LocalBackend(Store store, TimeProvider clock, AttemptLimiter
         {
             if (_current != null) throw new InvalidOperationException("An app is already running");
             var a = app == 0 ? KioskOptions.Load(store).RoomApp : store.GetApps(true).First(x => x.Id == app);
-            if (app == 0) _ = Required; // the whole computer always needs an account
+            if (app == 0 && _granted > 0)
+            {
+                a = a with { Pricing = PricingMode.Free, PriceAgorot = 0, Rules = new AppRules { MaxMinutes = _granted } };
+                _granted = 0;
+            }
+            else if (app == 0) _ = Required; // the whole computer always needs an account
             if (Price(a) > 0) store.Charge(_customer ?? throw new InsufficientFundsException(), a.PriceAgorot, a.Name);
             _current = a;
             _started = clock.GetTimestamp();
@@ -146,8 +153,12 @@ public sealed class LocalBackend(Store store, TimeProvider clock, AttemptLimiter
                 }
                 if (ended != EndReason.None) _current = null;
             }
-            var balance = Me()?.BalanceAgorot ?? 0;
-            return new Usage(_current != null, ended, SecondsLeft(balance), balance, store.DataVersion);
+            var me = Me();
+            var balance = me?.BalanceAgorot ?? 0;
+            var left = SecondsLeft(balance);
+            var order = hub?.Report(new ScreenState(_screen, me?.Name ?? "", _current?.Name ?? "", left, balance));
+            if (order?.Kind == OrderKind.Free) _granted = order.Minutes;
+            return new Usage(_current != null, ended, left, balance, store.DataVersion, order);
         }
     }
 

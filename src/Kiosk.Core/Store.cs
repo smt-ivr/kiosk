@@ -8,13 +8,27 @@ namespace Kiosk.Core;
 /// <summary>SQLite persistence. Every balance change is written with its ledger entry in one transaction.</summary>
 public sealed class Store : IDisposable
 {
+    public const string CloudSetting = "cloud", BackupSetting = "lastBackup";
     private readonly SqliteConnection _db;
+    private readonly string _path;
     private readonly object _gate = new();
 
     public Store(string path)
     {
-        _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
-        _db.Open();
+        _path = path;
+        _db = Open(path);
+        Prepare();
+    }
+
+    private static SqliteConnection Open(string path)
+    {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db.Open();
+        return db;
+    }
+
+    private void Prepare()
+    {
         Exec("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -239,6 +253,53 @@ public sealed class Store : IDisposable
             try { body(); Exec("COMMIT"); }
             catch { Exec("ROLLBACK"); throw; }
         }
+    }
+
+    // ---- backup ----
+    /// <summary>A copy of the whole data, without the keys of the connection to the site.</summary>
+    public byte[] Snapshot() => WithTemporaryFile(file =>
+    {
+        using (var copy = Open(file))
+        {
+            lock (_gate) _db.BackupDatabase(copy);
+            using var c = copy.CreateCommand();
+            c.CommandText = $"PRAGMA journal_mode=DELETE; DELETE FROM settings WHERE key IN ('{CloudSetting}','{BackupSetting}'); VACUUM;";
+            c.ExecuteNonQuery();
+        }
+        return File.ReadAllBytes(file);
+    });
+
+    /// <summary>Replaces everything except the connection to the site. The replaced data is kept in a file next to it.</summary>
+    public void Restore(byte[] data)
+    {
+        File.WriteAllBytes(_path + ".before-restore", Snapshot());
+        WithTemporaryFile(file =>
+        {
+            File.WriteAllBytes(file, data);
+            using var from = Open(file);
+            using (var check = from.CreateCommand())
+            {
+                check.CommandText = "SELECT COUNT(*) FROM settings"; // throws when this is not kiosk data
+                check.ExecuteScalar();
+            }
+            lock (_gate)
+            {
+                var (cloud, backup) = (GetSetting(CloudSetting), GetSetting(BackupSetting));
+                from.BackupDatabase(_db);
+                Prepare();
+                if (cloud != null) SetSetting(CloudSetting, cloud);
+                if (backup != null) SetSetting(BackupSetting, backup);
+            }
+            return data;
+        });
+    }
+
+    // Next to the data, because that folder is protected and the temporary folder of Windows is not.
+    private byte[] WithTemporaryFile(Func<string, byte[]> work)
+    {
+        var file = $"{_path}.{Guid.NewGuid():N}.tmp";
+        try { return work(file); }
+        finally { foreach (var end in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(file + end); }
     }
 
     public void Dispose() => _db.Dispose();

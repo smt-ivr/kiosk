@@ -50,7 +50,7 @@ public sealed class MainWindow : Window
         _lastInput = clock.GetTimestamp();
         AddHandler(PointerMovedEvent, (_, _) => _lastInput = clock.GetTimestamp(), RoutingStrategies.Tunnel, true);
         AddHandler(KeyDownEvent, (_, _) => _lastInput = clock.GetTimestamp(), RoutingStrategies.Tunnel, true);
-        Closing += (_, e) => { if (Locked && !_exitAllowed) e.Cancel = true; };
+        Closing += (_, e) => { if (Locked && !_exitAllowed && e.CloseReason != WindowCloseReason.OSShutdown) e.Cancel = true; };
         Closed += (_, _) => { _timer.Stop(); if (_app != null) Finish(EndReason.None, false); Dispatcher.UIThread.UnhandledException -= OnError; Cover(false); };
         // Any request can find the service restarting, for example during an update.
         Dispatcher.UIThread.UnhandledException += OnError;
@@ -71,10 +71,12 @@ public sealed class MainWindow : Window
     internal void OnTick()
     {
         _time.Text = DateTime.Now.ToString("HH:mm");
+        if (OperatingSystem.IsWindows() && Program.Mode != ScreenMode.Window && !Program.Client) Protection.Watch(Program.Arguments);
         Usage u;
         try { u = _backend.Tick(); }
         catch (BackendUnavailableException) { if (!_connecting) ShowConnecting(); return; }
         if (_connecting) { _connecting = false; ShowHome(); }
+        if (u.Order is { } order && Obey(order)) return;
         if (_app != null)
         {
             if (!u.Running) Finish(u.Ended, true);
@@ -87,6 +89,21 @@ public sealed class MainWindow : Window
         _stamp = u.Stamp;
         if (_info.Ready && _clock.GetElapsedTime(_lastInput) > TimeSpan.FromMinutes(Math.Max(1, _info.Options.IdleMinutes))
             && (_customer != null || Content != _home || _typing?.Invoke() == true)) SignOut();
+    }
+
+    /// <summary>Does what the owner asked from the site. True when the screen has changed.</summary>
+    private bool Obey(Order order)
+    {
+        switch (order.Kind)
+        {
+            case OrderKind.Message: MessageWindow.Open(order.Text); return false;
+            case OrderKind.End: if (_app != null) Finish(EndReason.None, false); else SignOut(); return true;
+            case OrderKind.Exit: Exit(); return true;
+            case OrderKind.Free when _app == null && _mode == ScreenMode.Room:
+                Launch(_info.Options.RoomApp with { Pricing = PricingMode.Free, PriceAgorot = 0 });
+                return true;
+            default: return false;
+        }
     }
 
     private void SignOut()
@@ -390,9 +407,9 @@ public sealed class MainWindow : Window
     private static string Uninstaller => Script("unins000.exe");
 
     /// <summary>Restarts this program as a locked screen in the current Windows account. Nothing in Windows changes.</summary>
-    private void LockHere(bool room)
+    private void LockHere()
     {
-        Process.Start(Environment.ProcessPath!, [room ? "--room" : "--kiosk", "--reopened"]);
+        Process.Start(Environment.ProcessPath!, ["--kiosk", "--reopened"]);
         Close();
     }
 
@@ -441,6 +458,20 @@ public sealed class MainWindow : Window
             return p.ExitCode == 0 ? "" : p.ExitCode == 5 ? "עדיין אין משתמש קיוסק נעול. קודם לוחצים על \"יצירה ונעילה\"." : "הפעולה נכשלה. ודאו שמשתמש הקיוסק אינו מנהל ואינו מחובר כעת.";
         }
         catch (System.ComponentModel.Win32Exception) { return "הפעולה לא התחילה. נדרש אישור של מנהל Windows."; }
+    }
+}
+
+/// <summary>A message from the owner, above everything.</summary>
+static class MessageWindow
+{
+    public static void Open(string text)
+    {
+        var w = new Window { Title = "הודעה", FlowDirection = FlowDirection.RightToLeft, Topmost = true, ShowInTaskbar = false, CanResize = false,
+            SizeToContent = SizeToContent.WidthAndHeight, WindowStartupLocation = WindowStartupLocation.CenterScreen, WindowDecorations = WindowDecorations.None, Background = Ui.Night };
+        var message = Ui.Text(text, 22, true, Brushes.White);
+        message.MaxWidth = 560;
+        w.Content = new Border { Padding = new Thickness(36), Child = Ui.Column(Ui.Text("הודעה מהמפעיל", 15, color: Ui.Pale), message, Ui.Button("סגירה", w.Close, true)) };
+        w.Show();
     }
 }
 

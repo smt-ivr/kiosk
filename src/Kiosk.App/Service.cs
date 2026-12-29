@@ -26,6 +26,9 @@ public static class Service
     {
         var clock = TimeProvider.System;
         var (customers, admins) = (new AttemptLimiter(clock), new AttemptLimiter(clock)); // shared, so reconnecting does not reset them
+        var hub = new ScreenHub(clock);
+        using var agent = new CloudAgent(store, new Management(store, hub, Updater.Current.ToString(), Release, Restart), Updater.Current.ToString());
+        agent.Start();
         new Thread(Watch) { IsBackground = true }.Start();
 
         var security = new PipeSecurity();
@@ -45,11 +48,31 @@ public static class Service
                     // Only the installed program itself may talk to the service.
                     if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid) || ImagePath(pid) is not { } path
                         || !path.Equals(Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) || !ProcessIdToSessionId(pid, out var session)) return;
-                    BackendServer.Serve(pipe, new LocalBackend(store, clock, customers, admins), () => { lock (LastHeard) LastHeard[session] = Environment.TickCount64; });
+                    BackendServer.Serve(pipe, new LocalBackend(store, clock, customers, admins, hub), () => { lock (LastHeard) LastHeard[session] = Environment.TickCount64; });
+                    // A closed screen gets three seconds to come back, instead of the time allowed for a slow one.
+                    lock (LastHeard) if (LastHeard.ContainsKey(session)) LastHeard[session] = Environment.TickCount64 - (long)Silence.TotalMilliseconds + 3000;
                 }
             }) { IsBackground = true }.Start();
         }
     }
+
+    /// <summary>Gives the regular desktop back to the locked users, like the first choice of rescue.cmd, and signs them out.</summary>
+    private static async Task Release()
+    {
+        var users = LockedUsers();
+        var locked = Sessions().Where(s => s.Id != 0 && users.Contains(s.User)).ToList();
+        using (var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+        {
+            ArgumentList = { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(AppContext.BaseDirectory, "rescue.ps1"), "-Action", "Desktop" }, CreateNoWindow = true,
+        })!)
+        {
+            await p.WaitForExitAsync();
+            if (p.ExitCode != 0) throw new InvalidOperationException("The desktop was not restored");
+        }
+        foreach (var s in locked) WTSLogoffSession(0, s.Id, false);
+    }
+
+    public static void Restart() => Process.Start(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 5");
 
     public static Stream Connect()
     {
@@ -74,7 +97,7 @@ public static class Service
         var last = Environment.TickCount64;
         while (true)
         {
-            Thread.Sleep(2000);
+            Thread.Sleep(1000);
             var now = Environment.TickCount64;
             if (now - last > 10_000) { firstSeen.Clear(); lock (LastHeard) LastHeard.Clear(); } // the computer slept: start counting again
             last = now;

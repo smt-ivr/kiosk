@@ -14,7 +14,7 @@ sealed record AdminActions(Action Done, Action Exit)
     public Func<string>? Uninstall { get; init; }
     public Func<string, bool, Task<string>>? CreateUser { get; init; }
     public Func<Task<string>>? Unlock { get; init; }
-    public Action<bool>? LockHere { get; init; }
+    public Action? LockHere { get; init; }
     public Func<string, Task<string>>? ApplySites { get; init; }
     public bool CanUpdate { get; init; }
 }
@@ -371,6 +371,7 @@ sealed class AdminView : UserControl
         var page = new List<Control> { saved, ModeCard(() => o, Keep, Number), look, access };
         if (_actions.ApplySites != null) page.Add(SitesCard(() => o, Keep));
         page.Add(PasswordCard());
+        if (CloudOptions.Available || CloudOptions.Load(_store).Connected) page.Add(SiteCard());
         if (_actions.CanUpdate) page.Add(UpdateCard());
         page.Add(Ui.Section("סגירה", "", Ui.Confirmed("סגירת הקיוסק", _actions.Exit)));
         if (_actions.Uninstall is { } uninstall)
@@ -412,7 +413,12 @@ sealed class AdminView : UserControl
                 result.Text = error != "" ? error : "הנעילה בוטלה. בכניסה הבאה המשתמש יקבל שולחן עבודה רגיל.";
             })));
         if (_actions.LockHere is { } here)
-            card.Children.Add(Ui.Field("או בחשבון הזה, בלי משתמש נפרד (פחות מאובטח, כשיש השגחה)", Ui.Row(Ui.Confirmed("נעילת המחשב הזה עכשיו", () => here(get().Room)))));
+            card.Children.Add(Ui.Field("או בחשבון הזה, בלי משתמש נפרד (רק לתפריט תוכנות, וכשיש לחשבון סיסמת Windows)", Ui.Row(Ui.Confirmed("נעילת המחשב הזה עכשיו", () =>
+            {
+                // With the whole computer in an administrator's account, nothing can stop a customer from closing the kiosk.
+                if (get().Room) result.Text = "חדר מחשבים פועל רק במשתמש נפרד, כי בחשבון שלכם לקוח יכול לסגור את התוכנה. לחצו למעלה על \"יצירה ונעילה\".";
+                else here();
+            }))));
         card.Children.Add(result);
         return Ui.Card(card);
     }
@@ -446,6 +452,102 @@ sealed class AdminView : UserControl
             else if ((fresh.Text ?? "").Length < AdminPassword.MinLength) info.Text = $"נדרשים לפחות {AdminPassword.MinLength} תווים.";
             else { _password.Set(fresh.Text!); old.Text = fresh.Text = ""; info.Text = "הסיסמה שונתה."; }
         })), info);
+    }
+
+    private Control SiteCard()
+    {
+        var info = Ui.Text("", 15, true, Ui.Accent);
+        var about = Ui.Text("רשות בלבד: בלי חיבור הכול ממשיך לעבוד במחשב הזה. החיבור מאפשר ניהול ושחרור מרחוק, וגיבוי מוצפן שרק הסיסמה הזו פותחת.", 14, color: Ui.Muted);
+        var card = Ui.Column(Ui.Text("חיבור לאתר הניהול", 18, true), about);
+
+        async Task<bool> Try(string busy, Func<Task> work)
+        {
+            info.Text = busy;
+            try { await work(); return true; }
+            catch (CloudException e)
+            {
+                info.Text = e.Code switch
+                {
+                    "auth" => "הפרטים אינם נכונים, או שהמחשב הוסר מהחשבון.", "attempts" => "יותר מדי ניסיונות. נסו שוב בעוד רבע שעה.", "taken" => "שם המשתמש תפוס. בחרו שם אחר.",
+                    "busy" => "אי אפשר לפתוח עכשיו חשבון חדש. נסו מחר.", "size" => "הנתונים גדולים מדי לגיבוי.", _ => "האתר אינו זמין כעת. נסו שוב מאוחר יותר.",
+                };
+            }
+            catch (System.Security.Cryptography.CryptographicException) { info.Text = "הגיבוי אינו ניתן לפתיחה."; }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or System.Text.Json.JsonException) { info.Text = "אין חיבור לאתר. בדקו את האינטרנט."; }
+            return false;
+        }
+        void Reload() => Go(5);
+
+        var c = CloudOptions.Load(_store);
+        if (!c.Connected)
+        {
+            var user = new TextBox { PlaceholderText = "שם משתמש באנגלית", Width = 220, MaxLength = 30, FlowDirection = FlowDirection.LeftToRight, Name = "SiteUser" };
+            var password = CustomerPages.Password($"סיסמה, לפחות {CloudCrypto.MinPassword} תווים");
+            (password.Width, password.Name) = (240, "SitePassword");
+            var computer = new TextBox { Text = Environment.MachineName, Width = 200, MaxLength = 60 };
+            async void Join(bool create)
+            {
+                var name = (user.Text ?? "").Trim().ToLowerInvariant();
+                if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"^[a-z0-9-]{3,30}\z")) { info.Text = "שם המשתמש: 3 עד 30 אותיות באנגלית וספרות."; return; }
+                if ((password.Text ?? "").Length < CloudCrypto.MinPassword) { info.Text = "הסיסמה קצרה מדי."; return; }
+                var secret = password.Text!;
+                if (await Try("מתחבר...", async () => (await Task.Run(() => CloudClient.Join(c, name, secret, create, computer.Text ?? ""))).Save(_store))) Reload();
+            }
+            card.Children.Add(Ui.Row(Ui.Field("שם משתמש לאתר", user), Ui.Field("סיסמה לאתר", password), Ui.Field("שם המחשב הזה", computer)));
+            card.Children.Add(Ui.Row(Ui.Button("פתיחת חשבון חדש", () => Join(true), true), Ui.Button("חיבור לחשבון קיים", () => Join(false))));
+            card.Children.Add(info);
+            return Ui.Card(card);
+        }
+
+        void Keep(Func<CloudOptions, CloudOptions> change) { c = change(CloudOptions.Load(_store)); c.Save(_store); info.Text = "נשמר."; }
+        CheckBox Check(string text, bool on, Func<CloudOptions, bool, CloudOptions> change)
+        {
+            var b = new CheckBox { Content = text, IsChecked = on };
+            b.IsCheckedChanged += (_, _) => Keep(o => change(o, b.IsChecked == true));
+            return b;
+        }
+        var last = DateTime.TryParse(_store.GetSetting("lastBackup"), null, System.Globalization.DateTimeStyles.RoundtripKind, out var t) ? $"גיבוי אחרון: {t.ToLocalTime():dd/MM/yyyy HH:mm}" : "עדיין לא נשלח גיבוי.";
+        var hours = new ComboBox { ItemsSource = new[] { "בלי גיבוי", "כל שעה", "כל 6 שעות", "פעם ביום", "פעם בשבוע" }, Width = 180 };
+        int[] every = [0, 1, 6, 24, 168];
+        hours.SelectedIndex = Math.Max(0, Array.IndexOf(every, c.BackupHours));
+        hours.SelectionChanged += (_, _) => Keep(o => o with { BackupHours = every[hours.SelectedIndex] });
+        card.Children.Add(Ui.Text($"מחובר לחשבון {c.User}. נכנסים לאתר {c.Url[(c.Url.IndexOf("//") + 2)..]}", 15, true));
+        card.Children.Add(Check("חיבור פעיל", c.Online, (o, on) => o with { Online = on }));
+        card.Children.Add(Check("מותר לשנות מהאתר: יתרות, לקוחות, קופונים, תוכנות והגדרות", c.Manage, (o, on) => o with { Manage = on }));
+        card.Children.Add(Check("מותר לשלוט מהאתר: הודעות, סיום שימוש, שחרור הנעילה והפעלה מחדש", c.Control, (o, on) => o with { Control = on }));
+
+        var backups = new StackPanel { Spacing = 8 };
+        async void List() => await Try("טוען...", async () =>
+        {
+            var list = await CloudClient.Backups(c);
+            backups.Children.Clear();
+            foreach (var b in list.Take(20))
+                backups.Children.Add(Item(Two($"{b.Time:dd/MM/yyyy HH:mm}", b.Name), Ui.Confirmed("שחזור", async () =>
+                {
+                    if (await Try("משחזר...", () => CloudClient.Restore(c, _store, b.Id))) info.Text = "הנתונים שוחזרו. סיסמת המנהל היא זו שהייתה בזמן הגיבוי.";
+                })));
+            info.Text = list.Count == 0 ? "אין עדיין גיבויים." : "שחזור מחליף את כל הלקוחות, היתרות וההגדרות במחשב הזה.";
+        });
+        card.Children.Add(Ui.Field("גיבוי אוטומטי", Ui.Row(hours, Ui.Button("גיבוי עכשיו", async () => { if (await Try("מגבה...", () => CloudClient.Backup(c, _store))) info.Text = "הגיבוי נשמר."; }), Ui.Button("שחזור מגיבוי...", List))));
+        card.Children.Add(Ui.Text(last, 13, color: Ui.Muted));
+        card.Children.Add(backups);
+
+        var fresh = CustomerPages.Password("סיסמה חדשה לאתר");
+        fresh.Width = 220;
+        card.Children.Add(Ui.Row(fresh, Ui.Button("החלפת הסיסמה", async () =>
+        {
+            if ((fresh.Text ?? "").Length < CloudCrypto.MinPassword) { info.Text = $"נדרשים לפחות {CloudCrypto.MinPassword} תווים."; return; }
+            var secret = fresh.Text!;
+            if (await Try("מחליף...", () => Task.Run(() => CloudClient.SetPassword(c, secret)))) { fresh.Text = ""; info.Text = "הסיסמה הוחלפה."; }
+        }), Ui.Confirmed("ניתוק מהאתר", async () =>
+        {
+            // Also without the internet: the computer forgets the account in any case.
+            await Try("מנתק...", () => CloudClient.Leave(c));
+            new CloudOptions { Url = c.Url }.Save(_store);
+            Reload();
+        })));
+        card.Children.Add(info);
+        return Ui.Card(card);
     }
 
     private Control UpdateCard()

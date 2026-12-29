@@ -52,6 +52,17 @@ $acl = icacls "$shared\kiosk.db" | Out-String
 Check 'only the owner can write, not the kiosk user' ($acl -notmatch 'kiosktest' -and $acl -match "$($env:USERNAME):.*\(M\)")
 Check 'other users cannot read' ($acl -notmatch 'BUILTIN\\Users|Everyone|Authenticated')
 Check 'service answers' (Test-Service)
+# Locked in the owner's own account: closed by force, the screen must come back.
+$screen = Start-Process "$dir\Kiosk.exe" '--kiosk' -PassThru
+Start-Sleep 8
+Check 'a guard watches the locked screen' ([bool](Screens | Where-Object { $_.CommandLine -match '--guard' }))
+Stop-Process -Id $screen.Id -Force
+Start-Sleep 8
+$back = @(Screens | Where-Object { $_.CommandLine -match '--kiosk' -and $_.CommandLine -notmatch '--guard' })
+Check 'the locked screen comes back after being closed by force' ($back.Count -eq 1 -and $back[0].ProcessId -ne $screen.Id)
+Screens | Sort-Object { $_.CommandLine -notmatch '--guard' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Start-Sleep 2
+Check 'the locked screen can be stopped by an administrator' (-not (Screens))
 $app = Start-Process "$dir\Kiosk.exe" -PassThru
 Start-Sleep 8
 Check 'owner manages the shared data' (-not $app.HasExited -and (Test-Path "$shared\kiosk.db-shm"))
