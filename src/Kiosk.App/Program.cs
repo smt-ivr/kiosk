@@ -46,8 +46,10 @@ public static class Program
         if (!Environment.IsPrivilegedProcess || !File.Exists(db)) return 3;
         try
         {
+            // Windows PowerShell may put a byte order mark before the text.
+            var line = string.Concat((Console.In.ReadLine() ?? "").Where(char.IsAscii));
             using var store = new Store(db);
-            new AdminPassword(store).Set(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(Console.In.ReadLine() ?? "")));
+            new AdminPassword(store).Set(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(line)));
             return 0;
         }
         catch (ArgumentException) { return 4; }
