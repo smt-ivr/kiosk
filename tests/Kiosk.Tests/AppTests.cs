@@ -69,6 +69,8 @@ public sealed class AppTests
             w.ShowAdmin(); Shot(w, null);
             All<TabControl>(w)[0].SelectedIndex = 2;
             Shot(w, "6-report");
+            All<TabControl>(w)[0].SelectedIndex = 3;
+            Shot(w, "7-settings");
             w.Close();
         }, CancellationToken.None);
     }
@@ -93,6 +95,10 @@ public sealed class AppTests
     [Theory]
     [InlineData("12", 1200L)] [InlineData("0.50", 50L)] [InlineData("0.505", null)] [InlineData("-1", null)] [InlineData("abc", null)] [InlineData(null, null)]
     public void Money_parsing(string? text, long? expected) => Assert.Equal(expected, Ui.ParseMoney(text));
+
+    [Theory]
+    [InlineData("kiosk", true)] [InlineData("a b", false)] [InlineData("x\" -Exe y", false)] [InlineData("", false)] [InlineData("kiosk\n", false)]
+    public void Windows_user_names(string name, bool ok) => Assert.Equal(ok, AdminView.IsUserName(name));
 
 #pragma warning disable CA1416
     [Fact]

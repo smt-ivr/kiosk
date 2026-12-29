@@ -28,7 +28,7 @@ UninstallDisplayIcon={app}\Kiosk.exe
 Name: "he"; MessagesFile: "compiler:Languages\Hebrew.isl"
 
 [Messages]
-ConfirmUninstall=להסיר את הקיוסק לגמרי?%n%nיימחקו התוכנה, כל הקודים והיתרות, הדוחות והגדרות הנעילה, אצל כל המשתמשים במחשב. אי אפשר לשחזר אותם.
+ConfirmUninstall=להסיר את הקיוסק לגמרי?%n%nיימחקו התוכנה, כל הקודים והיתרות, הדוחות והגדרות הנעילה, אצל כל המשתמשים במחשב. משתמש Windows שהקיוסק יצר יימחק עם כל הקבצים שבו. אי אפשר לשחזר אותם.
 
 [Files]
 Source: "..\out\*"; DestDir: "{app}"

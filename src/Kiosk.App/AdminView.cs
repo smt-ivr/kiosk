@@ -13,14 +13,14 @@ sealed class AdminView : UserControl
     private readonly AdminPassword _password;
     private readonly TabControl _tabs;
 
-    public AdminView(Window window, Store store, AdminPassword password, Action done, Action exit, Func<string>? uninstall)
+    public AdminView(Window window, Store store, AdminPassword password, Action done, Action exit, Func<string>? uninstall, Func<string, Task<string>>? createUser)
     {
         (_window, _store, _password) = (window, store, password);
         _tabs = new TabControl();
         _tabs.Items.Add(new TabItem { Header = "תוכנות", Content = Apps() });
         _tabs.Items.Add(new TabItem { Header = "קודים", Content = Codes() });
         _tabs.Items.Add(new TabItem { Header = "דוח", Content = Report() });
-        _tabs.Items.Add(new TabItem { Header = "הגדרות", Content = Settings(exit, uninstall) });
+        _tabs.Items.Add(new TabItem { Header = "הגדרות", Content = Settings(exit, uninstall, createUser) });
         _tabs.SelectionChanged += (_, e) => { if (e.Source == _tabs && _tabs.SelectedIndex == 2) ((TabItem)_tabs.Items[2]!).Content = Report(); };
 
         var back = Ui.Button("חזרה לקיוסק", done, true);
@@ -162,7 +162,7 @@ sealed class AdminView : UserControl
     }
 
     // ---- settings ----
-    private Control Settings(Action exit, Func<string>? uninstall)
+    private Control Settings(Action exit, Func<string>? uninstall, Func<string, Task<string>>? createUser)
     {
         var title = new TextBox { Text = _store.GetSetting("title") ?? "ברוכים הבאים", Width = 340, MaxLength = 60 };
         var old = new TextBox { PasswordChar = '●', PlaceholderText = "סיסמה נוכחית", Width = 220 };
@@ -182,11 +182,31 @@ sealed class AdminView : UserControl
                 }, true)))),
             Confirmed("סגירת הקיוסק", exit),
         };
+        if (createUser != null) items.Insert(1, UserCard(createUser));
         if (uninstall != null)
             items.Add(Ui.Card(Ui.Column(Ui.Text("הסרה מהמחשב", 20, true),
-                Ui.Text("מוחקת את התוכנה, את כל הקודים והיתרות, את הדוחות ואת הגדרות הנעילה. אי אפשר לשחזר אותם. נדרשת הרשאת מנהל Windows.", color: Ui.Muted),
+                Ui.Text("מוחקת את התוכנה, את כל הקודים והיתרות, את הדוחות ואת הגדרות הנעילה. משתמש Windows שהקיוסק יצר יימחק עם כל הקבצים שבו, אם אינו מחובר. אי אפשר לשחזר אותם. נדרשת הרשאת מנהל Windows.", color: Ui.Muted),
                 Confirmed("הסרת הקיוסק מהמחשב", () => info.Text = uninstall()))));
         return Scroll([.. items]);
+    }
+
+    internal static bool IsUserName(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, @"^[A-Za-z0-9_-]{1,20}\z");
+
+    private static Control UserCard(Func<string, Task<string>> createUser)
+    {
+        var name = new TextBox { Text = "kiosk", Width = 220, MaxLength = 20 };
+        var result = Ui.Text("", color: Ui.Accent);
+        Button go = null!;
+        go = Ui.Button("יצירה ונעילה", async () =>
+        {
+            go.IsEnabled = false;
+            result.Text = "מכין את המשתמש...";
+            result.Text = await createUser((name.Text ?? "").Trim());
+            go.IsEnabled = true;
+        }, true);
+        return Ui.Card(Ui.Column(Ui.Text("משתמש Windows נעול לקיוסק", 20, true),
+            Ui.Text("יוצר משתמש חדש בלי סיסמת Windows, או נועל משתמש קיים, ומעתיק אליו את התוכנות, הקודים וסיסמת המנהל. החשבון שלכם אינו משתנה.", color: Ui.Muted),
+            Ui.Row(name, go), result));
     }
 
     /// <summary>A button that acts only on a second click.</summary>

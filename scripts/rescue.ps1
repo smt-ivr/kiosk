@@ -22,7 +22,7 @@ if (-not $Action) {
     $Action = switch (Read-Host 'Choose 1, 2 or 3') { '1' { 'Desktop' } '2' { 'Password' } '3' { 'Remove' } default { throw 'Nothing was changed.' } }
 }
 if ($Action -eq 'Remove' -and -not $Force) {
-    Write-Host 'This deletes the kiosk, all codes, their balances and all reports. It cannot be undone.'
+    Write-Host 'This deletes the kiosk, all codes, their balances and all reports,`nand Windows users that the kiosk created, with every file in them. It cannot be undone.'
     if ((Read-Host 'Type DELETE to continue') -cne 'DELETE') { throw 'Nothing was changed.' }
 }
 
@@ -128,6 +128,15 @@ switch ($Action) {
                 cmd.exe /c rd /s /q "`"$path`"" # rd does not follow links out of the folder
                 if (Test-Path -LiteralPath $path) { Write-Warning "Could not delete $path"; $problems++ }
             }
+        }
+        foreach ($u in Get-LocalUser | Where-Object { $_.Description -eq 'Created by the Kiosk program' }) {
+            $sid = $u.SID.Value
+            if (Test-Path "Registry::HKEY_USERS\$sid") {
+                Write-Warning "The Windows user $($u.Name) is signed in, so it was kept. You can delete it in Windows settings."
+                continue
+            }
+            Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance
+            Remove-LocalUser -SID $u.SID
         }
         # Named files only, in case the folder also holds something of yours.
         foreach ($name in 'Kiosk.exe', 'setup-kiosk.cmd', 'setup-kiosk.ps1', 'rescue.cmd', 'rescue.ps1') {

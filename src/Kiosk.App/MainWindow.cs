@@ -204,7 +204,30 @@ public sealed class MainWindow : Window
     internal void ShowAdmin()
     {
         _session = NewSession(null);
-        Content = new AdminView(this, _store, _password, Logout, Exit, File.Exists(Uninstaller) ? Uninstall : null);
+        Content = new AdminView(this, _store, _password, Logout, Exit, File.Exists(Uninstaller) ? Uninstall : null,
+            !_locked && OperatingSystem.IsWindows() && File.Exists(SetupScript) ? CreateKioskUser : null);
+    }
+
+    private static string SetupScript => Path.Combine(AppContext.BaseDirectory, "setup-kiosk.ps1");
+
+    /// <summary>Creates a locked Windows user with a copy of these settings. Returns the text to show.</summary>
+    private static async Task<string> CreateKioskUser(string user)
+    {
+        if (!AdminView.IsUserName(user)) return "שם המשתמש יכול להכיל עד 20 אותיות באנגלית וספרות.";
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{SetupScript}\" -User {user} -Create -CopyFrom \"{Program.DataDir}\"",
+                UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+            })!;
+            await p.WaitForExitAsync();
+            return p.ExitCode == 0
+                ? $"המשתמש {user} מוכן ונעול. מתנתקים מ-Windows ונכנסים אליו."
+                : "הפעולה נכשלה. ודאו שהמשתמש אינו מנהל ואינו מחובר כעת. לפרטים: \"נעילת משתמש לקיוסק\" בתפריט התחל.";
+        }
+        catch (System.ComponentModel.Win32Exception) { return "הפעולה לא התחילה. נדרש אישור של מנהל Windows."; }
     }
 
     private static string Uninstaller => Path.Combine(AppContext.BaseDirectory, "unins000.exe");
