@@ -68,14 +68,17 @@ $system = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $consent = (Get-ItemProperty $system).ConsentPromptBehaviorAdmin
 function Get-TaskManagerPolicy { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableTaskMgr }
-$stand = New-Item -ItemType Directory "$env:TEMP\kiosk-stand-in"
+$stand = New-Item -ItemType Directory "$env:SystemDrive\kiosk-stand-in" # not the temporary folder, whose short name differs from the path that Windows reports
 Copy-Item "$env:SystemRoot\System32\cmd.exe" "$stand\Kiosk.exe"
 $lock = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$dir\lock-here.ps1`" -Sid $mySid -Exe `"$stand\Kiosk.exe`"" -PassThru
+[void]$lock.Handle # keeps the exit code available
 for ($i = 0; $i -lt 60 -and -not (Get-ItemProperty HKLM:\SOFTWARE\Kiosk\Here -Name Ready -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
 Check 'task manager is off and Windows asks for a password' ((Get-TaskManagerPolicy) -eq 1 -and (Get-ItemProperty $system).ConsentPromptBehaviorAdmin -eq 1)
 Check 'the next sign-in would restore' ([bool](Get-ScheduledTask -TaskName 'Kiosk Restore'))
-Start-Process "$stand\Kiosk.exe" '/c rem --room & ping -n 6 127.0.0.1 >nul & exit 0' -WindowStyle Hidden
-Check 'the lock ends when the screen is closed properly' ($lock.WaitForExit(40000) -and $lock.ExitCode -eq 0)
+Start-Process "$stand\Kiosk.exe" '/c ping -n 8 127.0.0.1 >nul & exit 0 & --room' -WindowStyle Hidden
+$ended = $lock.WaitForExit(40000)
+Write-Host "lock ended: $ended, code $($lock.ExitCode)"
+Check 'the lock ends when the screen is closed properly' ($ended -and $lock.ExitCode -eq 0)
 Check 'Windows is as it was' (-not (Get-TaskManagerPolicy) -and (Get-ItemProperty $system).ConsentPromptBehaviorAdmin -eq $consent -and -not (Test-Path HKLM:\SOFTWARE\Kiosk\Here) -and -not (Get-ScheduledTask -TaskName 'Kiosk Restore' -ErrorAction SilentlyContinue))
 Remove-Item $stand -Recurse
 $app = Start-Process "$dir\Kiosk.exe" -PassThru
