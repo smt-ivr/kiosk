@@ -20,7 +20,6 @@ public static class BackendServer
 {
     public static void Serve(Stream stream, IBackend backend, Action? onRequest = null)
     {
-        using var writer = new StreamWriter(stream, Wire.Utf8, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
         try
         {
             while (ReadLine(stream) is { } line)
@@ -33,7 +32,7 @@ public static class BackendServer
                     answer = new(JsonSerializer.SerializeToElement(Call(backend, q.M, q.A)), null);
                 }
                 catch (Exception e) when (e is not IOException) { answer = new(null, Code(e)); }
-                writer.WriteLine(JsonSerializer.Serialize(answer));
+                stream.Write(Wire.Utf8.GetBytes(JsonSerializer.Serialize(answer) + "\n"));
             }
         }
         catch (IOException) { } // the screen closed
